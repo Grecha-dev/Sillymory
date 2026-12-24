@@ -36,6 +36,7 @@ import {
 } from '../src/contextAutoHide.js';
 import { init as initServerPlugin } from '../server-plugin/index.mjs';
 import {
+    getActiveMaxContextTokens,
     runPreGenerationRecall,
     triggerBackgroundCurator,
     handleUndoLastOperation,
@@ -866,5 +867,36 @@ test('9. Large-Vault Incremental Corpus Cache (1,200 files) & Server Plugin /bun
         assert.match(load3.filesMap['b.md'], /edited directly in Obsidian/);
     } finally {
         fs.rmSync(tmpVault, { recursive: true, force: true });
+    }
+});
+
+test('10. SillyTavern Chat Completion maxContext bug regression: ignores hardcoded 2048 max_context when mainApi === "openai"', () => {
+    const prevST = globalThis.SillyTavern;
+    try {
+        // Simulate real SillyTavern Chat Completion state:
+        // `script.js` leaves `max_context = 2048`, while the user's real slider is `openai_max_context = 131072`!
+        globalThis.SillyTavern = {
+            getContext: () => ({
+                mainApi: 'openai',
+                maxContext: 2048,
+                chatCompletionSettings: { openai_max_context: 131072, openai_max_tokens: 4096 },
+            }),
+        };
+
+        assert.equal(getActiveMaxContextTokens({}), 131072);
+        // Even when generate_interceptor passes `getMaxPromptTokens()` (131072 - 4096 = 126976), full ceiling 131072 wins!
+        assert.equal(getActiveMaxContextTokens({}, 126976), 131072);
+
+        // When switched to a Text Completion backend (`textgenerationwebui`), `textCompletionSettings` / `maxContext` is honored
+        globalThis.SillyTavern = {
+            getContext: () => ({
+                mainApi: 'textgenerationwebui',
+                maxContext: 32768,
+                chatCompletionSettings: { openai_max_context: 131072 },
+            }),
+        };
+        assert.equal(getActiveMaxContextTokens({}), 32768);
+    } finally {
+        globalThis.SillyTavern = prevST;
     }
 });

@@ -57,6 +57,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
     injectRole: 'system',    // 'system' | 'user'
     useServerProxy: true,
     autoCurate: true,
+    floatingButton: {
+        enabled: true,
+        left: null, // null = default bottom-right docking
+        top: null,
+    },
 
     decisionSlot: {
         enabled: true,
@@ -275,16 +280,44 @@ async function applyTavernHideRange(start, end, unhide) {
     await ctx?.saveChatConditional?.();
 }
 
-function getActiveMaxContextTokens(settings, overrideSize = 0) {
-    if (Number(overrideSize) > 512) return Number(overrideSize);
+/**
+ * Accurately resolve the active API's full context window size in SillyTavern.
+ *
+ * IMPORTANT: In ST's `script.js`, `export let max_context = 2048` is ONLY updated for Text Completion
+ * backends (`kobold`, `textgenerationwebui`, `novel`). When `mainApi === 'openai'` (Chat Completion:
+ * Gemini, Claude, OpenAI, OpenRouter, Custom Proxy), `ctx.maxContext` stays stuck at `2048` while the
+ * user's real slider value lives in `ctx.chatCompletionSettings.openai_max_context`!
+ */
+export function getActiveMaxContextTokens(settings, overrideSize = 0) {
     const ctx = getSTContext();
-    const fromCtx = Number(
-        ctx?.maxContext
-        || ctx?.chatCompletionSettings?.openai_max_context
+    const mainApi = String(ctx?.mainApi || '').toLowerCase();
+    const oaiMax = Number(ctx?.chatCompletionSettings?.openai_max_context) || 0;
+    const textGenMax = Number(
+        ctx?.textCompletionSettings?.max_context
         || ctx?.powerUserSettings?.context_size
+        || ctx?.maxContext
         || 0,
     );
-    if (fromCtx > 512) return fromCtx;
+
+    let detected = 0;
+    if (mainApi === 'openai') {
+        detected = oaiMax > 512 ? oaiMax : 0;
+    } else if (mainApi) {
+        detected = textGenMax > 512 ? textGenMax : (oaiMax > 512 ? oaiMax : 0);
+    } else {
+        // Fallback when `mainApi` isn't exposed (e.g. unit test mocks): prefer the larger configured slider
+        // over ST's hardcoded 2048 initial default
+        if (oaiMax > 512 && (textGenMax <= 2048 || oaiMax >= textGenMax)) {
+            detected = oaiMax;
+        } else if (textGenMax > 512) {
+            detected = textGenMax;
+        }
+    }
+
+    // Note: `overrideSize` passed to `generate_interceptor` is `getMaxPromptTokens()` (max_context minus max_response).
+    // Always take `Math.max(detected, overrideSize)` so the gauge reflects the full context ceiling!
+    const best = Math.max(detected, Number(overrideSize) > 512 ? Number(overrideSize) : 0);
+    if (best > 512) return best;
     return Number(settings?.autoHide?.fallbackMaxContextTokens) || 81920;
 }
 
@@ -739,7 +772,7 @@ function refreshContextMeterUi(overrideMax = 0) {
     const markerEl = document.getElementById('sm_ctx_marker');
 
     if (summaryEl) {
-        summaryEl.innerHTML = `<i class="fa-solid fa-gauge-high"></i> Контекст: <b>${formatInt(metrics.totalActiveTokens)}</b> / ${formatInt(metrics.maxContextTokens)} ток. (${metrics.fillPercentOfMax}%) · Порог хайда: ${formatInt(metrics.effectiveThreshold)} ток.`;
+        summaryEl.innerHTML = `<i class="fa-solid fa-gauge-high"></i> Контекст: <b>${formatInt(metrics.totalActiveTokens)}</b> / ${formatInt(metrics.maxContextTokens)} ток. (${metrics.fillPercentOfMax}%) · Порог: ${formatInt(metrics.effectiveThreshold)}`;
     }
     if (hiddenEl) {
         hiddenEl.textContent = `Скрыто (/hide): ${metrics.hiddenCount} сообщ. (${formatInt(metrics.hiddenChatTokens)} ток.)`;
@@ -747,12 +780,16 @@ function refreshContextMeterUi(overrideMax = 0) {
     if (fillEl) {
         const pct = Math.min(100, Math.max(0, (metrics.totalActiveTokens / metrics.maxContextTokens) * 100));
         fillEl.style.width = `${pct.toFixed(1)}%`;
-        fillEl.classList.toggle('is-hot', metrics.totalActiveTokens >= metrics.effectiveThreshold * 0.92);
+        const isDanger = metrics.totalActiveTokens >= metrics.effectiveThreshold;
+        const isWarn = !isDanger && metrics.totalActiveTokens >= metrics.effectiveThreshold * 0.85;
+        fillEl.classList.toggle('is-danger', isDanger);
+        fillEl.classList.toggle('is-warn', isWarn);
     }
     if (markerEl) {
         const markPct = Math.min(99, Math.max(5, (metrics.effectiveThreshold / metrics.maxContextTokens) * 100));
         markerEl.style.left = `${markPct.toFixed(1)}%`;
     }
+    syncFloatingLauncherUi(metrics);
 }
 
 function renderRadarPills() {
@@ -904,6 +941,13 @@ export async function openMemoryStudioModal(initialScope = '') {
     if (typeof document === 'undefined') return;
     document.getElementById('sm_studio_modal')?.remove();
 
+    const settings = getSettings();
+    const liveMetrics = measureChatContext(getSTContext()?.chat || [], {
+        maxContextTokens: getActiveMaxContextTokens(settings),
+        staticOverheadTokens: getStaticCardOverheadTokens(),
+        config: settings.autoHide,
+    });
+
     const backdrop = document.createElement('div');
     backdrop.id = 'sm_studio_modal';
     backdrop.className = 'sm-studio-backdrop';
@@ -914,11 +958,18 @@ export async function openMemoryStudioModal(initialScope = '') {
                     <span class="sm-brand-orb"><i class="fa-solid fa-diagram-project"></i></span>
                     <span>Sillymory · Студия памяти</span>
                     <select id="sm_st_scope" class="text_pole sm-select-compact">
-                        <option value="chat">Папка текущего чата</option>
-                        <option value="character">Общая папка персонажа</option>
+                        <option value="chat">Папка чата</option>
+                        <option value="character">Папка персонажа</option>
                     </select>
+                    <span id="sm_st_ctx_pill" class="sm-studio-ctx-pill" title="Текущая заполненность активного контекста">
+                        <i class="fa-solid fa-gauge-high"></i>
+                        ${formatInt(liveMetrics.totalActiveTokens)} / ${formatInt(liveMetrics.maxContextTokens)} (${liveMetrics.fillPercentOfMax}%)
+                    </span>
                 </div>
                 <div class="sm-studio-toolbar">
+                    <button id="sm_st_curate_btn" class="menu_button sm-btn-sm" type="button" title="Принудительно запустить куратора памяти по последним сообщениям">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i> Куратор
+                    </button>
                     <button id="sm_st_mode_btn" class="menu_button sm-btn-sm sm-btn-accent" type="button">
                         <i class="fa-solid fa-code"></i> Режим: Карточки
                     </button>
@@ -928,13 +979,19 @@ export async function openMemoryStudioModal(initialScope = '') {
                     <button id="sm_st_undo_btn" class="menu_button sm-btn-sm" type="button">
                         <i class="fa-solid fa-rotate-left"></i> Undo
                     </button>
+                    <button id="sm_st_panel_btn" class="menu_button sm-btn-sm" type="button" title="Показать/скрыть правую панель связей и истории">
+                        <i class="fa-solid fa-table-columns"></i> Связи
+                    </button>
+                    <button id="sm_st_settings_btn" class="menu_button sm-btn-sm" type="button" title="Перейти к настройкам Sillymory в панели расширений">
+                        <i class="fa-solid fa-gear"></i>
+                    </button>
                     <button id="sm_st_close_btn" class="menu_button sm-btn-sm" type="button">
                         <i class="fa-solid fa-xmark"></i> Закрыть
                     </button>
                 </div>
             </div>
 
-            <div class="sm-studio-body">
+            <div id="sm_st_body" class="sm-studio-body">
                 <div class="sm-studio-left">
                     <div class="sm-studio-search-box">
                         <input id="sm_st_search" type="text" class="text_pole" placeholder="Поиск по файлам, хукам и тексту…" />
@@ -948,15 +1005,15 @@ export async function openMemoryStudioModal(initialScope = '') {
                 </div>
 
                 <div class="sm-studio-right">
-                    <div>
+                    <div class="sm-side-section">
                         <div class="sm-side-section-title"><i class="fa-solid fa-arrow-turn-up"></i> Обратные ссылки (Backlinks)</div>
                         <div id="sm_st_backlinks" class="sm-side-list"></div>
                     </div>
-                    <div>
+                    <div class="sm-side-section">
                         <div class="sm-side-section-title"><i class="fa-solid fa-clock-rotate-left"></i> Журнал транзакций (Undo)</div>
                         <div id="sm_st_journal" class="sm-side-list"></div>
                     </div>
-                    <div>
+                    <div class="sm-side-section">
                         <div class="sm-side-section-title"><i class="fa-solid fa-eye-slash"></i> Пачки авто-хайда (/hide)</div>
                         <div id="sm_st_hides" class="sm-side-list"></div>
                     </div>
@@ -1197,10 +1254,36 @@ export async function openMemoryStudioModal(initialScope = '') {
     };
 
     // Modal toolbar events
+    const onEsc = ev => {
+        if (ev.key === 'Escape') closeStudio();
+    };
+    const closeStudio = () => {
+        window.removeEventListener('keydown', onEsc);
+        backdrop.remove();
+    };
+    window.addEventListener('keydown', onEsc);
+
     backdrop.addEventListener('click', ev => {
-        if (ev.target === backdrop) backdrop.remove();
+        if (ev.target === backdrop) closeStudio();
     });
-    backdrop.querySelector('#sm_st_close_btn')?.addEventListener('click', () => backdrop.remove());
+    backdrop.querySelector('#sm_st_close_btn')?.addEventListener('click', closeStudio);
+    backdrop.querySelector('#sm_st_curate_btn')?.addEventListener('click', async () => {
+        await triggerBackgroundCurator({ forceRun: true });
+        await loadStudioData();
+    });
+    backdrop.querySelector('#sm_st_panel_btn')?.addEventListener('click', () => {
+        const bodyEl = backdrop.querySelector('#sm_st_body');
+        if (!bodyEl) return;
+        if (window.innerWidth <= 1100) {
+            bodyEl.classList.toggle('force-right-panel');
+        } else {
+            bodyEl.classList.toggle('hide-right-panel');
+        }
+    });
+    backdrop.querySelector('#sm_st_settings_btn')?.addEventListener('click', () => {
+        closeStudio();
+        openSettingsDrawerInTavern();
+    });
     scopeSel.addEventListener('change', () => { activeFile = ''; loadStudioData(); });
     backdrop.querySelector('#sm_st_search')?.addEventListener('input', ev => {
         filterQuery = ev.target.value || '';
@@ -1273,7 +1356,18 @@ function bindControls() {
         });
     };
 
-    bindCheck('sm_enabled', () => s.enabled, v => { s.enabled = v; });
+    bindCheck('sm_enabled', () => s.enabled, v => { s.enabled = v; }, () => syncFloatingLauncherUi());
+    bindCheck('sm_fab_enabled', () => s.floatingButton?.enabled !== false, v => {
+        s.floatingButton = { ...(s.floatingButton || {}), enabled: v };
+    }, () => syncFloatingLauncherUi());
+    document.getElementById('sm_fab_reset_btn')?.addEventListener('click', () => {
+        s.floatingButton = { ...(s.floatingButton || {}), enabled: true, left: null, top: null };
+        const fabCheck = document.getElementById('sm_fab_enabled');
+        if (fabCheck) fabCheck.checked = true;
+        saveSettings();
+        syncFloatingLauncherUi();
+        notifyToast('info', 'Позиция плавающей кнопки сброшена');
+    });
     bindVal('sm_scope_mode', () => s.scopeMode, v => { s.scopeMode = v; });
     bindVal('sm_write_scope', () => s.writeScope, v => { s.writeScope = v; });
     bindVal('sm_inject_depth', () => s.injectDepth, v => { s.injectDepth = v; }, Number);
@@ -1299,6 +1393,7 @@ function bindControls() {
 
     // Decision slot
     bindCheck('sm_dec_enabled', () => s.decisionSlot.enabled, v => { s.decisionSlot.enabled = v; });
+    bindCheck('sm_dec_fallback', () => s.decisionSlot.autoFallbackProtocol !== false, v => { s.decisionSlot.autoFallbackProtocol = v; });
     bindVal('sm_dec_protocol', () => s.decisionSlot.protocol, v => { s.decisionSlot.protocol = v; });
     bindVal('sm_dec_model', () => s.decisionSlot.model, v => { s.decisionSlot.model = v.trim(); });
     bindVal('sm_dec_url', () => s.decisionSlot.baseUrl, v => { s.decisionSlot.baseUrl = v.trim(); });
@@ -1524,6 +1619,169 @@ function bindControls() {
     });
 }
 
+function openSettingsDrawerInTavern() {
+    if (typeof document === 'undefined') return;
+    const ctx = getSTContext();
+    if (typeof ctx?.openThirdPartyExtensionMenu === 'function') {
+        try { ctx.openThirdPartyExtensionMenu(); } catch { /* ignore */ }
+    } else {
+        const topIcon = document.querySelector('#extensions-settings-button .drawer-toggle, #extensions-settings-button');
+        if (topIcon && !document.getElementById('rm_extensions_block')?.classList.contains('openDrawer')) {
+            topIcon.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        }
+    }
+    const panel = document.getElementById('sillymory_settings');
+    if (panel) {
+        const content = panel.querySelector('.inline-drawer-content');
+        const toggle = panel.querySelector('.inline-drawer-toggle');
+        if (content && getComputedStyle(content).display === 'none') {
+            toggle?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        }
+        setTimeout(() => panel.scrollIntoView({ behavior: 'smooth', block: 'start' }), 90);
+    }
+}
+
+function clampFabCoords(left, top, elWidth = 148, elHeight = 42) {
+    if (typeof window === 'undefined') return { left, top };
+    const maxL = Math.max(8, window.innerWidth - elWidth - 8);
+    const maxT = Math.max(8, window.innerHeight - elHeight - 8);
+    return {
+        left: Math.min(maxL, Math.max(8, Math.round(left))),
+        top: Math.min(maxT, Math.max(8, Math.round(top))),
+    };
+}
+
+function syncFloatingLauncherUi(precomputedMetrics = null) {
+    if (typeof document === 'undefined') return;
+    const settings = getSettings();
+    const shouldShow = settings.floatingButton?.enabled !== false;
+    let fab = document.getElementById('sm_floating_launcher');
+
+    if (!shouldShow) {
+        fab?.remove();
+        return;
+    }
+
+    if (!fab) {
+        fab = document.createElement('button');
+        fab.id = 'sm_floating_launcher';
+        fab.type = 'button';
+        fab.className = 'sm-fab';
+        fab.title = 'ЛКМ: Открыть Студию памяти Sillymory · ПКМ: Открыть настройки · Перетащи мышью в любое место';
+        fab.innerHTML = `
+            <span class="sm-fab-orb"><i class="fa-solid fa-brain"></i></span>
+            <span class="sm-fab-meta">
+                <span class="sm-fab-title">Sillymory</span>
+                <span id="sm_fab_sub" class="sm-fab-sub">Студия · 0%</span>
+            </span>
+        `;
+        document.body.appendChild(fab);
+
+        let dragging = false;
+        let moved = false;
+        let startX = 0;
+        let startY = 0;
+        let origLeft = 0;
+        let origTop = 0;
+
+        fab.addEventListener('pointerdown', ev => {
+            if (ev.button !== 0) return;
+            dragging = true;
+            moved = false;
+            const rect = fab.getBoundingClientRect();
+            startX = ev.clientX;
+            startY = ev.clientY;
+            origLeft = rect.left;
+            origTop = rect.top;
+            fab.setPointerCapture?.(ev.pointerId);
+        });
+
+        fab.addEventListener('pointermove', ev => {
+            if (!dragging) return;
+            const dx = ev.clientX - startX;
+            const dy = ev.clientY - startY;
+            if (!moved && Math.hypot(dx, dy) < 6) return;
+            moved = true;
+            fab.classList.add('is-dragging');
+            const clamped = clampFabCoords(origLeft + dx, origTop + dy, fab.offsetWidth, fab.offsetHeight);
+            fab.style.right = 'auto';
+            fab.style.bottom = 'auto';
+            fab.style.left = `${clamped.left}px`;
+            fab.style.top = `${clamped.top}px`;
+        });
+
+        const finishDrag = ev => {
+            if (!dragging) return;
+            dragging = false;
+            fab.classList.remove('is-dragging');
+            fab.releasePointerCapture?.(ev.pointerId);
+            if (moved) {
+                const rect = fab.getBoundingClientRect();
+                const s = getSettings();
+                const clamped = clampFabCoords(rect.left, rect.top, rect.width, rect.height);
+                s.floatingButton = { ...(s.floatingButton || {}), enabled: true, left: clamped.left, top: clamped.top };
+                saveSettings();
+            }
+        };
+        fab.addEventListener('pointerup', finishDrag);
+        fab.addEventListener('pointercancel', finishDrag);
+
+        fab.addEventListener('click', ev => {
+            if (moved) {
+                ev.preventDefault();
+                moved = false;
+                return;
+            }
+            const existingModal = document.getElementById('sm_studio_modal');
+            if (existingModal) existingModal.remove();
+            else openMemoryStudioModal();
+        });
+
+        fab.addEventListener('contextmenu', ev => {
+            ev.preventDefault();
+            openSettingsDrawerInTavern();
+        });
+
+        window.addEventListener('resize', () => {
+            const cur = document.getElementById('sm_floating_launcher');
+            const s = getSettings();
+            if (!cur || !Number.isFinite(s.floatingButton?.left) || !Number.isFinite(s.floatingButton?.top)) return;
+            const clamped = clampFabCoords(s.floatingButton.left, s.floatingButton.top, cur.offsetWidth, cur.offsetHeight);
+            cur.style.left = `${clamped.left}px`;
+            cur.style.top = `${clamped.top}px`;
+        });
+    }
+
+    // Apply saved or default position
+    const savedL = settings.floatingButton?.left;
+    const savedT = settings.floatingButton?.top;
+    if (Number.isFinite(savedL) && Number.isFinite(savedT)) {
+        const clamped = clampFabCoords(savedL, savedT, fab.offsetWidth || 148, fab.offsetHeight || 42);
+        fab.style.right = 'auto';
+        fab.style.bottom = 'auto';
+        fab.style.left = `${clamped.left}px`;
+        fab.style.top = `${clamped.top}px`;
+    } else {
+        fab.style.left = '';
+        fab.style.top = '';
+        fab.style.right = '18px';
+        fab.style.bottom = '84px';
+    }
+
+    fab.classList.toggle('is-disabled', !settings.enabled);
+    const metrics = precomputedMetrics || measureChatContext(getSTContext()?.chat || [], {
+        maxContextTokens: getActiveMaxContextTokens(settings),
+        staticOverheadTokens: getStaticCardOverheadTokens(),
+        config: settings.autoHide,
+    });
+    const subEl = fab.querySelector('#sm_fab_sub');
+    if (subEl) {
+        subEl.textContent = settings.enabled
+            ? `Контекст: ${metrics.fillPercentOfMax}%`
+            : 'Выключено';
+    }
+}
+
 function attachWandMenuButtons() {
     const wandMenu = document.getElementById('extensionsMenu');
     if (!wandMenu) return;
@@ -1570,6 +1828,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && globalTh
 
             bindControls();
             attachWandMenuButtons();
+            syncFloatingLauncherUi();
             await refreshVaultUi();
 
             if (ctx?.eventSource && ctx?.event_types) {
@@ -1584,6 +1843,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && globalTh
                 });
                 if (ctx.event_types.MESSAGE_SENT) {
                     ctx.eventSource.on(ctx.event_types.MESSAGE_SENT, () => refreshContextMeterUi());
+                }
+                if (ctx.event_types.SETTINGS_UPDATED) {
+                    ctx.eventSource.on(ctx.event_types.SETTINGS_UPDATED, () => refreshContextMeterUi());
+                }
+                if (ctx.event_types.CHATCOMPLETION_SOURCE_CHANGED) {
+                    ctx.eventSource.on(ctx.event_types.CHATCOMPLETION_SOURCE_CHANGED, () => refreshContextMeterUi());
                 }
             }
             console.log(`[Sillymory] Loaded (${EXTENSION_FOLDER})`);

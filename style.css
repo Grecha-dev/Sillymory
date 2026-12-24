@@ -1,16 +1,28 @@
 /* ==========================================================================
-   Sillymory v1.1 — Obsidian Glass UI + Context Gauge + Fullscreen Studio
+   Sillymory v1.2.1 — Clean Overflow-Safe Sidebar + Floating Launcher + Studio
    ========================================================================== */
+
+.sillymory-panel,
+.sillymory-panel *,
+.sm-studio-backdrop,
+.sm-studio-backdrop *,
+.sm-fab,
+.sm-fab * {
+    box-sizing: border-box;
+}
 
 .sillymory-panel {
     --sm-accent: #8b6cff;
     --sm-accent-2: #3dd9b6;
     --sm-accent-glow: rgba(139, 108, 255, 0.26);
-    --sm-surface: rgba(16, 17, 24, 0.56);
+    --sm-surface: rgba(16, 17, 25, 0.62);
     --sm-surface-2: rgba(255, 255, 255, 0.045);
-    --sm-border: var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
+    --sm-border: var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.13));
     --sm-warn: #f59e0b;
     --sm-danger: #ef4444;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
     margin-bottom: 12px;
 }
 
@@ -18,12 +30,15 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
 }
 
 .sm-brand-row {
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    min-width: 0;
+    flex-wrap: wrap;
 }
 
 .sm-brand-orb {
@@ -32,6 +47,7 @@
     justify-content: center;
     width: 24px;
     height: 24px;
+    flex-shrink: 0;
     border-radius: 7px;
     background: linear-gradient(135deg, #8b6cff, #3dd9b6);
     color: #0d0f17;
@@ -40,40 +56,63 @@
 }
 
 .sm-brand-sub {
-    font-size: 0.78em;
+    font-size: 0.76em;
     font-weight: 500;
-    opacity: 0.68;
-    padding: 1px 7px;
+    opacity: 0.75;
+    padding: 1px 8px;
     border-radius: 999px;
     background: rgba(139, 108, 255, 0.14);
     border: 1px solid rgba(139, 108, 255, 0.28);
 }
 
 .sm-shell {
-    padding-top: 6px;
+    padding-top: 8px;
+    width: 100%;
+    max-width: 100%;
+}
+
+/* ---------- CLEAN DIVIDERS & SECTION HEADERS ---------- */
+.sm-divider {
+    border: 0;
+    height: 1px;
+    margin: 11px 0;
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.04));
+}
+
+.sm-section-label {
+    font-size: 0.75em;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    opacity: 0.65;
+    margin: 2px 0 8px;
 }
 
 /* ---------- HERO & LIVE CONTEXT GAUGE ---------- */
 .sm-hero {
     position: relative;
-    border-radius: 11px;
-    padding: 11px 13px;
-    margin-bottom: 10px;
+    border-radius: 12px;
+    padding: 13px 14px;
+    margin-bottom: 12px;
     background:
-        radial-gradient(circle at 100% 0%, rgba(139, 108, 255, 0.18), transparent 55%),
-        radial-gradient(circle at 0% 100%, rgba(61, 217, 182, 0.12), transparent 55%),
+        radial-gradient(circle at 100% 0%, rgba(139, 108, 255, 0.18), transparent 58%),
+        radial-gradient(circle at 0% 100%, rgba(61, 217, 182, 0.11), transparent 58%),
         var(--sm-surface);
-    border: 1px solid rgba(139, 108, 255, 0.26);
+    border: 1px solid rgba(139, 108, 255, 0.28);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .sm-hero-top {
     display: flex;
+    flex-direction: column;
+    gap: 9px;
+}
+
+.sm-hero-pills {
+    display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    gap: 6px;
     flex-wrap: wrap;
-    margin-bottom: 10px;
 }
 
 .sm-switch-pill {
@@ -106,21 +145,15 @@
     box-shadow: 0 0 8px #3dd9b6;
 }
 
-.sm-badges-wrap {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-}
-
 .sm-badge {
     display: inline-flex;
     align-items: center;
     gap: 5px;
     padding: 3px 9px;
     border-radius: 999px;
-    font-size: 0.8em;
+    font-size: 0.78em;
     font-weight: 500;
+    max-width: 100%;
     background: rgba(61, 217, 182, 0.14);
     border: 1px solid rgba(61, 217, 182, 0.42);
 }
@@ -138,13 +171,15 @@
 .sm-studio-cta {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 11px;
-    border-radius: 999px;
+    justify-content: center;
+    width: 100%;
+    gap: 7px;
+    padding: 7px 12px;
+    border-radius: 9px;
     border: 1px solid rgba(139, 108, 255, 0.55);
-    background: linear-gradient(135deg, rgba(139, 108, 255, 0.34), rgba(61, 217, 182, 0.22));
+    background: linear-gradient(135deg, rgba(139, 108, 255, 0.34), rgba(61, 217, 182, 0.2));
     color: inherit;
-    font-size: 0.82em;
+    font-size: 0.86em;
     font-weight: 600;
     cursor: pointer;
     transition: transform 0.14s ease, box-shadow 0.18s ease, border-color 0.18s ease;
@@ -160,25 +195,24 @@
 .sm-ctx-meter {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 6px;
 }
 
 .sm-ctx-labels {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 6px;
     flex-wrap: wrap;
     font-size: 0.81em;
-    opacity: 0.92;
 }
 
 .sm-ctx-hidden-tag {
-    padding: 1px 8px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.07);
-    font-size: 0.94em;
-    opacity: 0.85;
+    opacity: 0.78;
+    font-size: 0.92em;
+    padding: 1px 7px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.05);
 }
 
 .sm-ctx-track {
@@ -193,60 +227,67 @@
 .sm-ctx-fill {
     height: 100%;
     border-radius: 999px;
-    background: linear-gradient(90deg, #3dd9b6 0%, #8b6cff 70%, #c084fc 100%);
-    transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1), background 0.25s ease;
+    background: linear-gradient(90deg, #3dd9b6 0%, #8b6cff 72%, #c084fc 100%);
+    transition: width 0.28s ease, background 0.25s ease;
 }
 
-.sm-ctx-fill.is-hot {
-    background: linear-gradient(90deg, #f59e0b 0%, #ef4444 100%);
+.sm-ctx-fill.is-warn {
+    background: linear-gradient(90deg, #f59e0b, #f97316);
+}
+
+.sm-ctx-fill.is-danger {
+    background: linear-gradient(90deg, #f97316, #ef4444);
 }
 
 .sm-ctx-marker {
     position: absolute;
-    top: 0;
-    bottom: 0;
+    top: -1px;
+    bottom: -1px;
     width: 2px;
-    background: #fbbf24;
-    box-shadow: 0 0 6px rgba(251, 191, 36, 0.9);
+    background: #ffffff;
+    box-shadow: 0 0 6px rgba(255, 255, 255, 0.9);
     pointer-events: none;
 }
 
-/* ---------- SEGMENTED TABS ---------- */
-.sm-tabs {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 4px;
-    padding: 4px;
-    border-radius: 10px;
-    background: rgba(0, 0, 0, 0.26);
-    border: 1px solid var(--sm-border);
-    margin-bottom: 10px;
+.sm-fab-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
 }
 
-@media (max-width: 640px) {
-    .sm-tabs {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
+/* ---------- 2x2 SEGMENTED TABS (ZERO HORIZONTAL CLIPPING) ---------- */
+.sm-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+    padding: 5px;
+    margin-bottom: 12px;
+    border-radius: 10px;
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid var(--sm-border);
 }
 
 .sm-tab {
+    min-width: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
-    padding: 6px 8px;
+    padding: 7px 8px;
     border-radius: 7px;
     border: 1px solid transparent;
     background: transparent;
     color: inherit;
-    font-size: 0.82em;
+    font-size: 0.81em;
     font-weight: 600;
-    opacity: 0.72;
     cursor: pointer;
-    transition: all 0.16s ease;
+    opacity: 0.72;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    transition: all 0.16s ease;
 }
 
 .sm-tab:hover {
@@ -256,9 +297,9 @@
 
 .sm-tab.active {
     opacity: 1;
-    background: linear-gradient(135deg, rgba(139, 108, 255, 0.26), rgba(61, 217, 182, 0.14));
-    border-color: rgba(139, 108, 255, 0.45);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+    background: linear-gradient(135deg, rgba(139, 108, 255, 0.28), rgba(61, 217, 182, 0.15));
+    border-color: rgba(139, 108, 255, 0.48);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
 }
 
 .sm-tab-pane {
@@ -275,102 +316,150 @@
     to { opacity: 1; transform: translateY(0); }
 }
 
-/* ---------- CARDS & CONTROLS ---------- */
+/* ---------- CARDS & OVERFLOW-SAFE FORM STACKS ---------- */
 .sm-card {
+    width: 100%;
+    max-width: 100%;
     border: 1px solid var(--sm-border);
     background: var(--sm-surface);
-    border-radius: 10px;
-    padding: 11px 13px;
-    margin-bottom: 10px;
+    border-radius: 11px;
+    padding: 13px 14px;
+    margin-bottom: 12px;
 }
 
-.sm-card-title {
+.sm-card-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     flex-wrap: wrap;
+    padding-bottom: 9px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.sm-card-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
     font-weight: 600;
-    margin-bottom: 8px;
     font-size: 0.93em;
+    line-height: 1.3;
 }
 
 .sm-card-title i {
     color: #a992ff;
-    margin-right: 4px;
+    flex-shrink: 0;
 }
 
 .sm-hint {
-    margin: 0 0 9px;
-    font-size: 0.81em;
-    line-height: 1.42;
-    opacity: 0.8;
+    margin: 0 0 11px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.035);
+    border-left: 2px solid rgba(139, 108, 255, 0.55);
+    font-size: 0.8em;
+    line-height: 1.45;
+    opacity: 0.86;
 }
 
-.sm-grid-2 {
+.sm-field-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    width: 100%;
+}
+
+.sm-pair-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(205px, 1fr));
-    gap: 8px 10px;
+    grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+    gap: 9px;
+    width: 100%;
 }
 
-.sm-grid-3 {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
-    gap: 8px 10px;
+.sm-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    width: 100%;
 }
 
-.sm-card label > span {
+.sm-field > label {
     display: block;
-    font-size: 0.81em;
-    opacity: 0.84;
-    margin-bottom: 3px;
+    font-size: 0.8em;
+    font-weight: 500;
+    opacity: 0.85;
+    margin: 0 !important;
+    line-height: 1.25;
 }
 
-.sm-row-actions,
-.sm-row-checks,
+/* Override SillyTavern's default `.text_pole` margins/min-widths that break narrow drawers */
+.sillymory-panel input.text_pole,
+.sillymory-panel select.text_pole,
+.sillymory-panel textarea.text_pole {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    margin: 0 !important;
+    box-sizing: border-box !important;
+}
+
+.sm-check-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+
+.sm-check-clean {
+    display: flex !important;
+    align-items: flex-start !important;
+    gap: 8px !important;
+    margin: 0 !important;
+    font-size: 0.83em;
+    line-height: 1.35;
+    cursor: pointer;
+}
+
+.sm-check-clean input[type="checkbox"] {
+    margin: 2px 0 0 0 !important;
+    flex-shrink: 0;
+}
+
 .sm-action-strip {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    gap: 6px;
     flex-wrap: wrap;
-    margin-top: 9px;
-}
-
-.sm-action-strip {
-    justify-content: flex-start;
-    padding-top: 8px;
-    border-top: 1px solid rgba(255, 255, 255, 0.07);
-}
-
-.sm-inline-btns {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    flex-wrap: wrap;
+    margin-top: 11px;
+    padding-top: 10px;
+    border-top: 1px dashed rgba(255, 255, 255, 0.11);
 }
 
 .sm-select-compact {
     width: auto !important;
-    min-width: 135px;
+    max-width: 210px !important;
+    min-width: 115px !important;
     margin: 0 !important;
 }
 
 .sm-btn-sm {
     width: auto !important;
-    padding: 5px 11px !important;
+    padding: 5px 10px !important;
     margin: 0 !important;
     border-radius: 7px !important;
+    font-size: 0.83em !important;
     white-space: nowrap;
 }
 
 .sm-btn-accent {
     border-color: rgba(139, 108, 255, 0.5) !important;
-    background: rgba(139, 108, 255, 0.18) !important;
+    background: rgba(139, 108, 255, 0.2) !important;
 }
 
 .sm-btn-accent:hover {
-    background: rgba(139, 108, 255, 0.32) !important;
+    background: rgba(139, 108, 255, 0.34) !important;
 }
 
 /* Radar Pills & Trace */
@@ -378,7 +467,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-    margin-bottom: 8px;
 }
 
 .sm-radar-chip {
@@ -387,7 +475,7 @@
     gap: 5px;
     padding: 3px 9px;
     border-radius: 999px;
-    font-size: 0.78em;
+    font-size: 0.77em;
     font-weight: 500;
     background: rgba(255, 255, 255, 0.05);
     border: 1px solid rgba(255, 255, 255, 0.11);
@@ -404,48 +492,102 @@
     border-color: rgba(245, 158, 11, 0.45);
 }
 
-.sm-vault-controls {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-bottom: 8px;
-    flex-wrap: wrap;
-}
-
-.sm-vault-controls select {
-    flex: 1;
-    min-width: 180px;
-    margin: 0 !important;
-}
-
 .sm-editor {
-    width: 100%;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 0.85em;
+    font-size: 0.84em;
     line-height: 1.45;
     resize: vertical;
     border-radius: 8px;
 }
 
 .sm-trace-box {
-    padding: 7px 9px;
+    padding: 8px 10px;
     border-radius: 8px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 0.78em;
+    font-size: 0.77em;
     line-height: 1.45;
-    background: rgba(0, 0, 0, 0.28);
-    border: 1px dashed rgba(255, 255, 255, 0.14);
     white-space: pre-wrap;
-    max-height: 155px;
+    word-break: break-word;
+    background: rgba(0, 0, 0, 0.26);
+    border: 1px dashed rgba(255, 255, 255, 0.12);
+    max-height: 145px;
     overflow-y: auto;
 }
 
-.sm-mt-4 {
-    margin-top: 7px;
+/* ==========================================================================
+   DRAGGABLE FLOATING LAUNCHER BUTTON (FAB)
+   ========================================================================== */
+
+.sm-fab {
+    position: fixed;
+    right: 18px;
+    bottom: 84px;
+    z-index: 31000;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 40px;
+    padding: 0 13px 0 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(139, 108, 255, 0.55);
+    background:
+        radial-gradient(circle at 20% 20%, rgba(139, 108, 255, 0.42), rgba(18, 20, 31, 0.92));
+    backdrop-filter: blur(10px);
+    color: var(--SmartThemeBodyColor, #f1f3fa);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48), 0 0 14px rgba(139, 108, 255, 0.22);
+    cursor: grab;
+    user-select: none;
+    touch-action: none;
+    transition: box-shadow 0.18s ease, border-color 0.18s ease, opacity 0.18s ease;
+}
+
+.sm-fab:hover {
+    border-color: #a992ff;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6), 0 0 18px rgba(139, 108, 255, 0.4);
+}
+
+.sm-fab.is-dragging {
+    cursor: grabbing;
+    opacity: 0.92;
+}
+
+.sm-fab.is-disabled {
+    filter: grayscale(0.65);
+    opacity: 0.68;
+}
+
+.sm-fab-orb {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(135deg, #8b6cff, #3dd9b6);
+    color: #0d0f17;
+    font-size: 0.82em;
+    flex-shrink: 0;
+}
+
+.sm-fab-meta {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    line-height: 1.12;
+}
+
+.sm-fab-title {
+    font-size: 0.78em;
+    font-weight: 700;
+}
+
+.sm-fab-sub {
+    font-size: 0.7em;
+    opacity: 0.82;
 }
 
 /* ==========================================================================
-   FULLSCREEN OBSIDIAN MEMORY STUDIO MODAL
+   ADAPTIVE OBSIDIAN MEMORY STUDIO MODAL (FITS ANY SCREEN, ZERO CLIPPING)
    ========================================================================== */
 
 .sm-studio-backdrop {
@@ -455,67 +597,113 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 18px;
-    background: rgba(6, 7, 12, 0.76);
-    backdrop-filter: blur(10px);
-    animation: smFadeIn 0.16s ease;
+    padding: 12px;
+    background: rgba(6, 7, 12, 0.78);
+    backdrop-filter: blur(9px);
+    animation: smFadeIn 0.15s ease;
 }
 
 .sm-studio-window {
-    width: min(1240px, 96vw);
-    height: min(820px, 91vh);
+    width: min(1180px, calc(100vw - 24px));
+    height: min(820px, calc(100vh - 24px));
+    max-width: 100%;
+    max-height: 100%;
     display: flex;
     flex-direction: column;
-    border-radius: 16px;
+    border-radius: 15px;
     overflow: hidden;
     color: var(--SmartThemeBodyColor, #eceef6);
     background:
         radial-gradient(circle at 90% 0%, rgba(139, 108, 255, 0.15), transparent 45%),
         radial-gradient(circle at 10% 100%, rgba(61, 217, 182, 0.1), transparent 45%),
-        rgba(17, 19, 28, 0.96);
-    border: 1px solid rgba(139, 108, 255, 0.35);
-    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.65);
+        rgba(17, 19, 28, 0.97);
+    border: 1px solid rgba(139, 108, 255, 0.38);
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.68);
 }
 
 .sm-studio-topbar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 10px;
     flex-wrap: wrap;
-    padding: 11px 16px;
-    background: rgba(0, 0, 0, 0.28);
+    padding: 10px 14px;
+    background: rgba(0, 0, 0, 0.32);
     border-bottom: 1px solid rgba(255, 255, 255, 0.1);
 }
 
 .sm-studio-title {
     display: flex;
     align-items: center;
-    gap: 9px;
+    gap: 8px;
+    min-width: 0;
+    flex-wrap: wrap;
     font-weight: 700;
-    font-size: 1.02em;
+    font-size: 0.98em;
+}
+
+.sm-studio-ctx-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 0.78em;
+    font-weight: 600;
+    background: rgba(61, 217, 182, 0.13);
+    border: 1px solid rgba(61, 217, 182, 0.35);
 }
 
 .sm-studio-toolbar {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     flex-wrap: wrap;
 }
 
 .sm-studio-body {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     display: grid;
-    grid-template-columns: 270px 1fr 270px;
+    grid-template-columns: minmax(200px, 250px) minmax(0, 1fr) minmax(210px, 260px);
 }
 
-@media (max-width: 980px) {
+.sm-studio-body.hide-right-panel {
+    grid-template-columns: minmax(200px, 250px) minmax(0, 1fr);
+}
+
+.sm-studio-body.hide-right-panel .sm-studio-right {
+    display: none;
+}
+
+@media (max-width: 1100px) {
     .sm-studio-body {
-        grid-template-columns: 220px 1fr;
+        grid-template-columns: minmax(185px, 225px) minmax(0, 1fr);
     }
     .sm-studio-right {
         display: none;
+    }
+    .sm-studio-body.force-right-panel {
+        grid-template-columns: minmax(0, 1fr) minmax(220px, 270px);
+    }
+    .sm-studio-body.force-right-panel .sm-studio-left {
+        display: none;
+    }
+    .sm-studio-body.force-right-panel .sm-studio-right {
+        display: flex;
+    }
+}
+
+@media (max-width: 720px) {
+    .sm-studio-body,
+    .sm-studio-body.hide-right-panel {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: 170px minmax(0, 1fr);
+    }
+    .sm-studio-left {
+        border-right: 0;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.1);
     }
 }
 
@@ -524,24 +712,25 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
+    min-width: 0;
     border-right: 1px solid rgba(255, 255, 255, 0.09);
     background: rgba(0, 0, 0, 0.18);
 }
 
 .sm-studio-search-box {
-    padding: 10px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    padding: 9px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .sm-studio-search-box input {
-    width: 100%;
+    width: 100% !important;
     margin: 0 !important;
 }
 
 .sm-studio-filelist {
     flex: 1;
     overflow-y: auto;
-    padding: 8px;
+    padding: 7px;
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -552,10 +741,10 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 7px 10px;
+    padding: 7px 9px;
     border-radius: 8px;
     cursor: pointer;
-    font-size: 0.85em;
+    font-size: 0.84em;
     border: 1px solid transparent;
     transition: background 0.14s ease, border-color 0.14s ease;
 }
@@ -583,7 +772,7 @@
 }
 
 .sm-file-item-sub {
-    font-size: 0.82em;
+    font-size: 0.8em;
     opacity: 0.65;
     white-space: nowrap;
     overflow: hidden;
@@ -591,7 +780,7 @@
 }
 
 .sm-file-count {
-    font-size: 0.76em;
+    font-size: 0.75em;
     padding: 1px 7px;
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.08);
@@ -603,6 +792,7 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
+    min-width: 0;
     overflow: hidden;
 }
 
@@ -612,13 +802,18 @@
     justify-content: space-between;
     gap: 10px;
     flex-wrap: wrap;
-    padding: 12px 18px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 11px 16px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.sm-doc-heading {
+    min-width: 0;
 }
 
 .sm-doc-heading h3 {
     margin: 0 0 4px;
-    font-size: 1.12em;
+    font-size: 1.08em;
+    word-break: break-word;
 }
 
 .sm-doc-meta-chips {
@@ -633,7 +828,7 @@
     gap: 4px;
     padding: 2px 8px;
     border-radius: 999px;
-    font-size: 0.76em;
+    font-size: 0.75em;
     background: rgba(61, 217, 182, 0.14);
     border: 1px solid rgba(61, 217, 182, 0.36);
 }
@@ -644,7 +839,7 @@
     gap: 4px;
     padding: 2px 8px;
     border-radius: 999px;
-    font-size: 0.76em;
+    font-size: 0.75em;
     background: rgba(139, 108, 255, 0.18);
     border: 1px solid rgba(139, 108, 255, 0.45);
     cursor: pointer;
@@ -657,8 +852,9 @@
 
 .sm-doc-canvas {
     flex: 1;
+    min-width: 0;
     overflow-y: auto;
-    padding: 14px 18px;
+    padding: 13px 16px;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -684,53 +880,50 @@
     gap: 8px;
     flex-wrap: wrap;
     margin-bottom: 6px;
+    padding-bottom: 5px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
     font-size: 0.76em;
-    opacity: 0.78;
-}
-
-.sm-block-id {
+    opacity: 0.75;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    padding: 1px 6px;
-    border-radius: 5px;
-    background: rgba(0, 0, 0, 0.3);
 }
 
-.sm-block-body {
-    font-size: 0.92em;
-    line-height: 1.52;
+.sm-block-card-body {
+    font-size: 0.91em;
+    line-height: 1.54;
     white-space: pre-wrap;
+    word-break: break-word;
 }
 
 .sm-inline-wikilink {
-    color: #b79eff;
+    color: #b79fff;
     font-weight: 600;
     cursor: pointer;
-    padding: 0 4px;
-    border-radius: 4px;
-    background: rgba(139, 108, 255, 0.15);
-    text-decoration: none;
+    text-decoration: underline;
+    text-decoration-color: rgba(183, 159, 255, 0.45);
 }
 
 .sm-inline-wikilink:hover {
-    background: rgba(139, 108, 255, 0.34);
-    text-decoration: underline;
+    color: #3dd9b6;
 }
 
 .sm-studio-raw-editor {
-    width: 100%;
-    height: 100%;
-    min-height: 420px;
+    flex: 1;
+    width: 100% !important;
+    min-height: 300px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 0.88em;
+    font-size: 0.87em;
     line-height: 1.5;
+    padding: 12px;
+    border-radius: 10px;
     resize: none;
 }
 
-/* Right Sidebar: Graph Backlinks + Undo & Hide History */
+/* Right Sidebar: Backlinks, Undo Journal & Auto-Hide Batches */
 .sm-studio-right {
     display: flex;
     flex-direction: column;
     min-height: 0;
+    min-width: 0;
     overflow-y: auto;
     padding: 12px;
     gap: 14px;
@@ -738,13 +931,26 @@
     background: rgba(0, 0, 0, 0.16);
 }
 
+.sm-side-section {
+    padding-bottom: 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.sm-side-section:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+}
+
 .sm-side-section-title {
-    font-size: 0.8em;
+    font-size: 0.77em;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.04em;
     opacity: 0.72;
-    margin-bottom: 6px;
+    margin-bottom: 7px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
 }
 
 .sm-side-list {
@@ -759,16 +965,9 @@
     font-size: 0.8em;
     background: rgba(255, 255, 255, 0.04);
     border: 1px solid rgba(255, 255, 255, 0.08);
+    word-break: break-word;
 }
 
 .sm-tx-item b {
-    display: block;
-    margin-bottom: 2px;
-}
-
-.sm-empty-state {
-    padding: 26px 14px;
-    text-align: center;
-    opacity: 0.65;
-    font-size: 0.9em;
+    color: #b79fff;
 }
