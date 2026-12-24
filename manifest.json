@@ -1,0 +1,13 @@
+{
+    "display_name": "Sillymory — Hybrid MD + Decision + Embedding Memory",
+    "loading_order": 17,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "generate_interceptor": "sillymory_generateInterceptor",
+    "author": "Grecha-dev",
+    "version": "1.0.0",
+    "homePage": "https://github.com/Grecha-dev/Sillymory",
+    "auto_update": true
+}

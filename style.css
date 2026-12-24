@@ -1,0 +1,137 @@
+.sillymory-panel {
+    margin-bottom: 10px;
+}
+
+.sm-status-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin: 6px 0 10px;
+}
+
+.sm-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.82em;
+    background: rgba(75, 165, 120, 0.18);
+    border: 1px solid rgba(75, 165, 120, 0.45);
+}
+
+.sm-badge-warn {
+    background: rgba(215, 155, 45, 0.18);
+    border-color: rgba(215, 155, 45, 0.45);
+}
+
+.sm-badge-muted {
+    background: rgba(140, 140, 155, 0.15);
+    border-color: rgba(140, 140, 155, 0.32);
+}
+
+.sm-card {
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+    background: rgba(0, 0, 0, 0.14);
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+}
+
+.sm-card-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-weight: 600;
+    margin-bottom: 8px;
+    font-size: 0.95em;
+}
+
+.sm-grid-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 8px 10px;
+}
+
+.sm-grid-3 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    gap: 8px 10px;
+}
+
+.sm-card label > span {
+    display: block;
+    font-size: 0.83em;
+    opacity: 0.86;
+    margin-bottom: 2px;
+}
+
+.sm-row-actions,
+.sm-row-checks {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+}
+
+.sm-inline-btns {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+}
+
+.sm-select-compact {
+    width: auto !important;
+    min-width: 135px;
+    margin: 0 !important;
+}
+
+.sm-btn-sm {
+    width: auto !important;
+    padding: 4px 10px !important;
+    margin: 0 !important;
+    white-space: nowrap;
+}
+
+.sm-vault-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+
+.sm-vault-controls select {
+    flex: 1;
+    margin: 0 !important;
+}
+
+.sm-editor {
+    width: 100%;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.86em;
+    line-height: 1.42;
+    resize: vertical;
+}
+
+.sm-trace-box {
+    margin-top: 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.78em;
+    background: rgba(0, 0, 0, 0.22);
+    border: 1px dashed rgba(255, 255, 255, 0.14);
+    white-space: pre-wrap;
+    max-height: 150px;
+    overflow-y: auto;
+}
+
+.sm-mt-4 {
+    margin-top: 6px;
+}
