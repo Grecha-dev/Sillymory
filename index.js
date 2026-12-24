@@ -839,9 +839,19 @@ async function refreshVaultUi() {
 
     const badge = document.getElementById('sm_storage_badge');
     if (badge) {
-        badge.textContent = hasPlugin ? '💾 На диске (Obsidian)' : '🌐 Browser Storage';
+        badge.textContent = hasPlugin ? '💾 На диске (Obsidian)' : '🌐 Браузер (Web Storage)';
         badge.className = `sm-badge ${hasPlugin ? '' : 'sm-badge-warn'}`;
-        if (store.storagePathHint) badge.title = store.storagePathHint;
+        badge.title = hasPlugin
+            ? (store.storagePathHint || 'Серверный плагин Sillymory активен')
+            : 'Плагин не отвечает. Включи enableServerPlugins: true, положи plugins/sillymory/index.mjs и перезапусти SillyTavern.';
+        badge.onclick = async () => {
+            if (hasPlugin) return;
+            const active = await store.probePlugin(true);
+            notifyToast(active ? 'success' : 'warning', active
+                ? 'Серверный плагин Sillymory подключён'
+                : 'Серверный плагин не найден: проверь config.yaml и перезапусти SillyTavern');
+            await refreshVaultUi();
+        };
     }
 
     const scopeSelect = document.getElementById('sm_editor_scope');
@@ -1047,6 +1057,20 @@ export async function openMemoryStudioModal(initialScope = '') {
         </div>
     `;
     document.body.appendChild(backdrop);
+    // Keep the mobile sheet full-screen even when ST/theme CSS is cached or overrides extension CSS.
+    const studioWindow = backdrop.querySelector('.sm-studio-window');
+    const phoneLayout = window.matchMedia?.('(max-width: 768px), (pointer: coarse) and (max-width: 1100px)').matches
+        || window.innerWidth <= 768;
+    if (phoneLayout) {
+        Object.assign(backdrop.style, {
+            position: 'fixed', inset: '0', width: '100vw', height: '100dvh',
+            display: 'flex', overflow: 'hidden', zIndex: '2147483000', padding: '0',
+        });
+        Object.assign(studioWindow?.style || {}, {
+            width: '100vw', height: '100dvh', minHeight: '100vh', maxHeight: 'none',
+            flex: '1 1 auto', borderRadius: '0', border: '0',
+        });
+    }
 
     const scopeSel = backdrop.querySelector('#sm_st_scope');
     scopeSel.value = initialScope || document.getElementById('sm_editor_scope')?.value || 'chat';
@@ -1879,6 +1903,14 @@ function bindControls() {
     bindCheck('sm_fab_enabled', () => s.floatingButton?.enabled !== false, v => {
         s.floatingButton = { ...(s.floatingButton || {}), enabled: v };
     }, () => syncFloatingLauncherUi());
+    document.getElementById('sm_storage_refresh_btn')?.addEventListener('click', async () => {
+        const store = getStore();
+        const active = await store.probePlugin(true);
+        notifyToast(active ? 'success' : 'warning', active
+            ? 'Серверный плагин Sillymory подключён'
+            : 'Плагин не отвечает: проверь config.yaml и перезапусти SillyTavern');
+        await refreshVaultUi();
+    });
     document.getElementById('sm_fab_reset_btn')?.addEventListener('click', () => {
         s.floatingButton = { ...(s.floatingButton || {}), enabled: true, left: null, top: null };
         const fabCheck = document.getElementById('sm_fab_enabled');
@@ -2302,7 +2334,13 @@ function syncFloatingLauncherUi(precomputedMetrics = null) {
             if (!cur) return;
             // Hide FAB while mobile virtual keyboard shrinks viewport heavily so it never blocks typing
             const vv = window.visualViewport;
-            const kbdOpen = Boolean(vv && window.innerWidth <= 900 && vv.height < window.innerHeight * 0.72);
+            const activeEl = document.activeElement;
+            const typingTarget = activeEl && (
+                /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName) || activeEl.isContentEditable
+            );
+            const kbdOpen = Boolean(
+                vv && typingTarget && window.innerWidth <= 900 && vv.height < window.innerHeight * 0.72
+            );
             cur.classList.toggle('is-kbd-hidden', kbdOpen);
 
             const s = getSettings();
@@ -2313,6 +2351,7 @@ function syncFloatingLauncherUi(precomputedMetrics = null) {
         };
         window.addEventListener('resize', reclampOnViewport);
         window.visualViewport?.addEventListener('resize', reclampOnViewport);
+        requestAnimationFrame(reclampOnViewport);
     }
 
     // Apply saved or default position

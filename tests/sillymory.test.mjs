@@ -1044,3 +1044,17 @@ test('11. Connection Manager profiles (legacy + ST v1.13 custom-connection) & /m
         fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
 });
+
+test('12. Storage plugin probe retries after SillyTavern is restarted without reloading the extension', async () => {
+    let online = false;
+    const store = new HybridMemoryStore({
+        fetchImpl: async () => online
+            ? new Response(JSON.stringify({ ok: true, storageRoot: '/data/default-user/sillymory' }), { status: 200 })
+            : new Response('offline', { status: 503 }),
+    });
+
+    assert.equal(await store.probePlugin(), false);
+    online = true;
+    assert.equal(await store.probePlugin(), true);
+    assert.equal(store.storagePathHint, '/data/default-user/sillymory');
+});

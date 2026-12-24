@@ -158,6 +158,14 @@
     border: 1px solid rgba(61, 217, 182, 0.42);
 }
 
+.sm-storage-refresh {
+    width: 30px;
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0 !important;
+    border-radius: 999px;
+}
+
 .sm-badge-warn {
     background: rgba(245, 158, 11, 0.16);
     border-color: rgba(245, 158, 11, 0.45);
@@ -560,11 +568,12 @@
    ========================================================================== */
 
 .sm-fab {
-    position: fixed;
+    position: fixed !important;
     right: max(14px, env(safe-area-inset-right, 0px));
     bottom: calc(96px + env(safe-area-inset-bottom, 0px));
-    z-index: 31000;
-    display: inline-flex;
+    z-index: 2147483000 !important;
+    display: inline-flex !important;
+    visibility: visible !important;
     align-items: center;
     gap: 8px;
     height: 42px;
@@ -647,10 +656,13 @@
    ========================================================================== */
 
 .sm-studio-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 99999;
-    display: flex;
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100vw;
+    height: 100vh;
+    z-index: 99999 !important;
+    display: flex !important;
+    overflow: hidden;
     align-items: center;
     justify-content: center;
     padding: 12px;
@@ -665,7 +677,9 @@
     height: min(820px, calc(100dvh - 24px));
     max-width: 100%;
     max-height: 100%;
-    display: flex;
+    min-height: 0;
+    flex: 0 0 auto;
+    display: flex !important;
     flex-direction: column;
     border-radius: 15px;
     overflow: hidden;
@@ -796,15 +810,18 @@
     }
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px), (pointer: coarse) and (max-width: 1100px) {
     /* 1. Fullscreen native-app sheet on phones with iOS/Android safe areas & dynamic viewport (100dvh) */
     .sm-studio-backdrop {
         padding: 0;
     }
     .sm-studio-window {
-        width: 100vw;
-        height: 100vh;
-        height: 100dvh;
+        width: 100vw !important;
+        height: 100vh !important;
+        height: 100dvh !important;
+        min-height: 100vh !important;
+        max-height: none !important;
+        flex: 1 1 auto;
         border-radius: 0;
         border: 0;
         padding-top: env(safe-area-inset-top, 0px);

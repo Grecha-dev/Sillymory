@@ -43,7 +43,9 @@ export class HybridMemoryStore {
     }
 
     async probePlugin(force = false) {
-        if (this.pluginAvailable !== null && !force) return this.pluginAvailable;
+        // A failed probe must not permanently pin the extension to browser storage:
+        // the user can enable/restart the ST server plugin while the page stays open.
+        if (this.pluginAvailable === true && !force) return true;
         if (typeof this.fetchImpl !== 'function') {
             this.pluginAvailable = false;
             return false;
