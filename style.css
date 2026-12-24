@@ -520,25 +520,40 @@
 
 .sm-fab {
     position: fixed;
-    right: 18px;
-    bottom: 84px;
+    right: max(14px, env(safe-area-inset-right, 0px));
+    bottom: calc(96px + env(safe-area-inset-bottom, 0px));
     z-index: 31000;
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    height: 40px;
+    height: 42px;
     padding: 0 13px 0 10px;
     border-radius: 999px;
     border: 1px solid rgba(139, 108, 255, 0.55);
     background:
-        radial-gradient(circle at 20% 20%, rgba(139, 108, 255, 0.42), rgba(18, 20, 31, 0.92));
+        radial-gradient(circle at 20% 20%, rgba(139, 108, 255, 0.42), rgba(18, 20, 31, 0.94));
     backdrop-filter: blur(10px);
     color: var(--SmartThemeBodyColor, #f1f3fa);
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48), 0 0 14px rgba(139, 108, 255, 0.22);
     cursor: grab;
     user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
     touch-action: none;
-    transition: box-shadow 0.18s ease, border-color 0.18s ease, opacity 0.18s ease;
+    transition: box-shadow 0.18s ease, border-color 0.18s ease, opacity 0.18s ease, transform 0.18s ease;
+}
+
+.sm-fab.is-kbd-hidden {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(10px) scale(0.92);
+}
+
+.sm-fab-mini-pct {
+    display: none;
+    font-size: 0.74em;
+    font-weight: 700;
+    letter-spacing: -0.01em;
 }
 
 .sm-fab:hover {
@@ -606,6 +621,7 @@
 .sm-studio-window {
     width: min(1180px, calc(100vw - 24px));
     height: min(820px, calc(100vh - 24px));
+    height: min(820px, calc(100dvh - 24px));
     max-width: 100%;
     max-height: 100%;
     display: flex;
@@ -619,6 +635,50 @@
         rgba(17, 19, 28, 0.97);
     border: 1px solid rgba(139, 108, 255, 0.38);
     box-shadow: 0 24px 70px rgba(0, 0, 0, 0.68);
+}
+
+/* Mobile-only 3-pane switcher (hidden on desktop/tablet landscape) */
+.sm-studio-mob-tabs {
+    display: none;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    padding: 6px 10px;
+    background: rgba(0, 0, 0, 0.36);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.sm-mob-tab {
+    min-width: 0;
+    min-height: 38px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: rgba(255, 255, 255, 0.04);
+    color: inherit;
+    font-size: 0.82em;
+    font-weight: 600;
+    cursor: pointer;
+    opacity: 0.75;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.sm-mob-tab.active {
+    opacity: 1;
+    background: linear-gradient(135deg, rgba(139, 108, 255, 0.32), rgba(61, 217, 182, 0.16));
+    border-color: rgba(139, 108, 255, 0.52);
+}
+
+.sm-mob-cnt {
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 0.85em;
+    background: rgba(0, 0, 0, 0.35);
 }
 
 .sm-studio-topbar {
@@ -695,15 +755,125 @@
     }
 }
 
-@media (max-width: 720px) {
-    .sm-studio-body,
-    .sm-studio-body.hide-right-panel {
-        grid-template-columns: minmax(0, 1fr);
-        grid-template-rows: 170px minmax(0, 1fr);
+@media (max-width: 768px) {
+    /* 1. Fullscreen native-app sheet on phones with iOS/Android safe areas & dynamic viewport (100dvh) */
+    .sm-studio-backdrop {
+        padding: 0;
     }
-    .sm-studio-left {
-        border-right: 0;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    .sm-studio-window {
+        width: 100vw;
+        height: 100vh;
+        height: 100dvh;
+        border-radius: 0;
+        border: 0;
+        padding-top: env(safe-area-inset-top, 0px);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    .sm-studio-topbar {
+        padding: 8px 10px;
+        gap: 7px;
+    }
+    .sm-studio-title {
+        width: 100%;
+        justify-content: space-between;
+        font-size: 0.92em;
+    }
+    .sm-studio-ctx-pill {
+        display: none; /* Percentage is already visible on FAB & settings hero */
+    }
+    .sm-studio-toolbar {
+        width: 100%;
+        justify-content: space-between;
+        gap: 5px;
+    }
+    .sm-studio-toolbar .sm-btn-sm {
+        flex: 1 1 auto;
+        min-height: 38px;
+        justify-content: center;
+        text-align: center;
+        padding: 6px 8px !important;
+    }
+    #sm_st_panel_btn {
+        display: none !important; /* Replaced by the dedicated 3-tab mobile switcher bar */
+    }
+
+    /* 2. Dedicated 3-screen mobile tab navigation (Files | Note | Links & History) */
+    .sm-studio-mob-tabs {
+        display: grid;
+    }
+    .sm-studio-body,
+    .sm-studio-body.hide-right-panel,
+    .sm-studio-body.force-right-panel {
+        display: flex;
+        flex-direction: column;
+    }
+    .sm-studio-left,
+    .sm-studio-center,
+    .sm-studio-right {
+        display: none !important;
+        flex: 1;
+        width: 100%;
+        border: 0 !important;
+    }
+    .sm-studio-body[data-mob-active="files"] .sm-studio-left {
+        display: flex !important;
+    }
+    .sm-studio-body[data-mob-active="doc"] .sm-studio-center {
+        display: flex !important;
+    }
+    .sm-studio-body[data-mob-active="links"] .sm-studio-right {
+        display: flex !important;
+    }
+
+    /* 3. Finger-friendly touch targets (42-44px) & 16px inputs to prevent iOS Safari forced auto-zoom! */
+    .sm-file-item {
+        min-height: 46px;
+        padding: 9px 11px;
+    }
+    .sm-chip-link,
+    .sm-chip-hook {
+        padding: 4px 10px;
+        font-size: 0.8em;
+    }
+    .sillymory-panel input.text_pole,
+    .sillymory-panel select.text_pole,
+    .sillymory-panel textarea.text_pole,
+    .sm-studio-window input.text_pole,
+    .sm-studio-window select.text_pole,
+    .sm-studio-window textarea.text_pole {
+        font-size: 16px !important;
+        min-height: 40px;
+    }
+    .sillymory-panel .sm-btn-sm,
+    .sillymory-panel .sm-tab,
+    .sillymory-panel .sm-studio-cta {
+        min-height: 40px;
+    }
+    .sillymory-panel .sm-check-clean {
+        padding: 4px 0;
+        font-size: 0.88em;
+    }
+    .sillymory-panel .sm-check-clean input[type="checkbox"] {
+        width: 18px;
+        height: 18px;
+    }
+    .sm-pair-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    /* 4. Compact mobile FAB pill above ST's bottom send bar so it never blocks chat reading */
+    .sm-fab {
+        right: max(10px, env(safe-area-inset-right, 0px));
+        bottom: calc(114px + env(safe-area-inset-bottom, 0px));
+        height: 42px;
+        padding: 0 11px 0 8px;
+        gap: 6px;
+    }
+    .sm-fab-meta {
+        display: none;
+    }
+    .sm-fab-mini-pct {
+        display: inline-block;
     }
 }
 

@@ -991,7 +991,19 @@ export async function openMemoryStudioModal(initialScope = '') {
                 </div>
             </div>
 
-            <div id="sm_st_body" class="sm-studio-body">
+            <div class="sm-studio-mob-tabs" role="tablist" aria-label="Разделы Студии памяти">
+                <button class="sm-mob-tab" data-mob-pane="files" type="button">
+                    <i class="fa-solid fa-folder-tree"></i> Файлы <span id="sm_mob_files_cnt" class="sm-mob-cnt">0</span>
+                </button>
+                <button class="sm-mob-tab active" data-mob-pane="doc" type="button">
+                    <i class="fa-solid fa-book-open"></i> Заметка
+                </button>
+                <button class="sm-mob-tab" data-mob-pane="links" type="button">
+                    <i class="fa-solid fa-diagram-project"></i> Связи &amp; История
+                </button>
+            </div>
+
+            <div id="sm_st_body" class="sm-studio-body" data-mob-active="doc">
                 <div class="sm-studio-left">
                     <div class="sm-studio-search-box">
                         <input id="sm_st_search" type="text" class="text_pole" placeholder="Поиск по файлам, хукам и тексту…" />
@@ -1029,10 +1041,23 @@ export async function openMemoryStudioModal(initialScope = '') {
     let editMode = false; // false = visual cards, true = raw markdown
     let activeFile = '';
     let filterQuery = '';
+    let mobilePane = 'doc'; // 'files' | 'doc' | 'links'
     let cachedFiles = {};
     let cachedDocs = {};
     let cachedState = {};
     let chatHideState = { batches: [] };
+
+    const setMobilePane = pane => {
+        mobilePane = pane;
+        const bodyEl = backdrop.querySelector('#sm_st_body');
+        if (bodyEl) bodyEl.setAttribute('data-mob-active', pane);
+        backdrop.querySelectorAll('.sm-mob-tab[data-mob-pane]').forEach(btn => {
+            btn.classList.toggle('active', btn.getAttribute('data-mob-pane') === pane);
+        });
+    };
+    backdrop.querySelectorAll('.sm-mob-tab[data-mob-pane]').forEach(btn => {
+        btn.addEventListener('click', () => setMobilePane(btn.getAttribute('data-mob-pane') || 'doc'));
+    });
 
     const loadStudioData = async () => {
         const scope = scopeSel.value;
@@ -1055,6 +1080,9 @@ export async function openMemoryStudioModal(initialScope = '') {
         if (!activeFile || !cachedFiles[activeFile]) {
             activeFile = names[0] || '';
         }
+        if (!activeFile && mobilePane === 'doc') {
+            setMobilePane('files');
+        }
         renderStudio();
     };
 
@@ -1064,6 +1092,7 @@ export async function openMemoryStudioModal(initialScope = '') {
         if (match) {
             activeFile = match;
             editMode = false;
+            setMobilePane('doc');
             renderStudio();
         } else {
             notifyToast('warning', `Заметка [[${stemRaw}]] пока не создана`);
@@ -1081,9 +1110,12 @@ export async function openMemoryStudioModal(initialScope = '') {
         const undoBtn = backdrop.querySelector('#sm_st_undo_btn');
 
         modeBtn.innerHTML = editMode
-            ? '<i class="fa-solid fa-grip"></i> Режим: Markdown (клик — карточки)'
-            : '<i class="fa-solid fa-code"></i> Режим: Карточки (клик — код)';
+            ? '<i class="fa-solid fa-grip"></i> Markdown'
+            : '<i class="fa-solid fa-code"></i> Карточки';
+        modeBtn.title = editMode ? 'Переключить обратно на визуальные карточки блоков' : 'Переключить на редактирование сырого Markdown-кода';
         undoBtn.disabled = !(cachedState.journal?.length > 0);
+        const mobCnt = backdrop.querySelector('#sm_mob_files_cnt');
+        if (mobCnt) mobCnt.textContent = String(Object.keys(cachedFiles).length);
 
         const q = filterQuery.trim().toLowerCase();
         const names = Object.keys(cachedFiles)
@@ -1122,6 +1154,7 @@ export async function openMemoryStudioModal(initialScope = '') {
         fileListEl.querySelectorAll('.sm-file-item').forEach(el => {
             el.addEventListener('click', () => {
                 activeFile = el.getAttribute('data-fn') || '';
+                setMobilePane('doc');
                 renderStudio();
             });
         });
@@ -1217,6 +1250,7 @@ export async function openMemoryStudioModal(initialScope = '') {
             backlinksEl.querySelectorAll('[data-backlink]').forEach(el => {
                 el.addEventListener('click', () => {
                     activeFile = el.getAttribute('data-backlink') || '';
+                    setMobilePane('doc');
                     renderStudio();
                 });
             });
@@ -1274,7 +1308,9 @@ export async function openMemoryStudioModal(initialScope = '') {
     backdrop.querySelector('#sm_st_panel_btn')?.addEventListener('click', () => {
         const bodyEl = backdrop.querySelector('#sm_st_body');
         if (!bodyEl) return;
-        if (window.innerWidth <= 1100) {
+        if (window.innerWidth <= 768) {
+            setMobilePane(mobilePane === 'links' ? 'doc' : 'links');
+        } else if (window.innerWidth <= 1100) {
             bodyEl.classList.toggle('force-right-panel');
         } else {
             bodyEl.classList.toggle('hide-right-panel');
@@ -1310,6 +1346,7 @@ export async function openMemoryStudioModal(initialScope = '') {
         });
         activeFile = clean;
         editMode = true;
+        setMobilePane('doc');
         await loadStudioData();
         await refreshVaultUi();
     });
@@ -1641,10 +1678,12 @@ function openSettingsDrawerInTavern() {
     }
 }
 
-function clampFabCoords(left, top, elWidth = 148, elHeight = 42) {
+function clampFabCoords(left, top, elWidth = 148, elHeight = 44) {
     if (typeof window === 'undefined') return { left, top };
-    const maxL = Math.max(8, window.innerWidth - elWidth - 8);
-    const maxT = Math.max(8, window.innerHeight - elHeight - 8);
+    const vw = window.visualViewport?.width || window.innerWidth;
+    const vh = window.visualViewport?.height || window.innerHeight;
+    const maxL = Math.max(8, vw - elWidth - 8);
+    const maxT = Math.max(8, vh - elHeight - 8);
     return {
         left: Math.min(maxL, Math.max(8, Math.round(left))),
         top: Math.min(maxT, Math.max(8, Math.round(top))),
@@ -1667,9 +1706,10 @@ function syncFloatingLauncherUi(precomputedMetrics = null) {
         fab.id = 'sm_floating_launcher';
         fab.type = 'button';
         fab.className = 'sm-fab';
-        fab.title = 'ЛКМ: Открыть Студию памяти Sillymory · ПКМ: Открыть настройки · Перетащи мышью в любое место';
+        fab.title = 'Клик/Тап: Студия памяти · Правый клик / Долгий тап: Настройки · Перетащи в любое место';
         fab.innerHTML = `
             <span class="sm-fab-orb"><i class="fa-solid fa-brain"></i></span>
+            <span id="sm_fab_pct_mini" class="sm-fab-mini-pct">0%</span>
             <span class="sm-fab-meta">
                 <span class="sm-fab-title">Sillymory</span>
                 <span id="sm_fab_sub" class="sm-fab-sub">Студия · 0%</span>
@@ -1679,28 +1719,52 @@ function syncFloatingLauncherUi(precomputedMetrics = null) {
 
         let dragging = false;
         let moved = false;
+        let longPressFired = false;
+        let longPressTimer = null;
         let startX = 0;
         let startY = 0;
         let origLeft = 0;
         let origTop = 0;
 
+        const clearLongPress = () => {
+            if (longPressTimer) {
+                clearTimeout(longPressTimer);
+                longPressTimer = null;
+            }
+        };
+
         fab.addEventListener('pointerdown', ev => {
-            if (ev.button !== 0) return;
+            if (ev.button !== 0 && ev.pointerType === 'mouse') return;
             dragging = true;
             moved = false;
+            longPressFired = false;
             const rect = fab.getBoundingClientRect();
             startX = ev.clientX;
             startY = ev.clientY;
             origLeft = rect.left;
             origTop = rect.top;
             fab.setPointerCapture?.(ev.pointerId);
+
+            // Long-press (520ms without dragging) on touch opens Sillymory settings drawer!
+            if (ev.pointerType !== 'mouse') {
+                clearLongPress();
+                longPressTimer = setTimeout(() => {
+                    if (dragging && !moved) {
+                        longPressFired = true;
+                        dragging = false;
+                        navigator.vibrate?.(18);
+                        openSettingsDrawerInTavern();
+                    }
+                }, 520);
+            }
         });
 
         fab.addEventListener('pointermove', ev => {
             if (!dragging) return;
             const dx = ev.clientX - startX;
             const dy = ev.clientY - startY;
-            if (!moved && Math.hypot(dx, dy) < 6) return;
+            if (!moved && Math.hypot(dx, dy) < 8) return;
+            clearLongPress();
             moved = true;
             fab.classList.add('is-dragging');
             const clamped = clampFabCoords(origLeft + dx, origTop + dy, fab.offsetWidth, fab.offsetHeight);
@@ -1711,6 +1775,7 @@ function syncFloatingLauncherUi(precomputedMetrics = null) {
         });
 
         const finishDrag = ev => {
+            clearLongPress();
             if (!dragging) return;
             dragging = false;
             fab.classList.remove('is-dragging');
@@ -1727,9 +1792,10 @@ function syncFloatingLauncherUi(precomputedMetrics = null) {
         fab.addEventListener('pointercancel', finishDrag);
 
         fab.addEventListener('click', ev => {
-            if (moved) {
+            if (moved || longPressFired) {
                 ev.preventDefault();
                 moved = false;
+                longPressFired = false;
                 return;
             }
             const existingModal = document.getElementById('sm_studio_modal');
@@ -1739,24 +1805,33 @@ function syncFloatingLauncherUi(precomputedMetrics = null) {
 
         fab.addEventListener('contextmenu', ev => {
             ev.preventDefault();
+            if (longPressFired) return;
             openSettingsDrawerInTavern();
         });
 
-        window.addEventListener('resize', () => {
+        const reclampOnViewport = () => {
             const cur = document.getElementById('sm_floating_launcher');
+            if (!cur) return;
+            // Hide FAB while mobile virtual keyboard shrinks viewport heavily so it never blocks typing
+            const vv = window.visualViewport;
+            const kbdOpen = Boolean(vv && window.innerWidth <= 900 && vv.height < window.innerHeight * 0.72);
+            cur.classList.toggle('is-kbd-hidden', kbdOpen);
+
             const s = getSettings();
-            if (!cur || !Number.isFinite(s.floatingButton?.left) || !Number.isFinite(s.floatingButton?.top)) return;
+            if (!Number.isFinite(s.floatingButton?.left) || !Number.isFinite(s.floatingButton?.top)) return;
             const clamped = clampFabCoords(s.floatingButton.left, s.floatingButton.top, cur.offsetWidth, cur.offsetHeight);
             cur.style.left = `${clamped.left}px`;
             cur.style.top = `${clamped.top}px`;
-        });
+        };
+        window.addEventListener('resize', reclampOnViewport);
+        window.visualViewport?.addEventListener('resize', reclampOnViewport);
     }
 
     // Apply saved or default position
     const savedL = settings.floatingButton?.left;
     const savedT = settings.floatingButton?.top;
     if (Number.isFinite(savedL) && Number.isFinite(savedT)) {
-        const clamped = clampFabCoords(savedL, savedT, fab.offsetWidth || 148, fab.offsetHeight || 42);
+        const clamped = clampFabCoords(savedL, savedT, fab.offsetWidth || 148, fab.offsetHeight || 44);
         fab.style.right = 'auto';
         fab.style.bottom = 'auto';
         fab.style.left = `${clamped.left}px`;
@@ -1764,8 +1839,8 @@ function syncFloatingLauncherUi(precomputedMetrics = null) {
     } else {
         fab.style.left = '';
         fab.style.top = '';
-        fab.style.right = '18px';
-        fab.style.bottom = '84px';
+        fab.style.right = '';
+        fab.style.bottom = '';
     }
 
     fab.classList.toggle('is-disabled', !settings.enabled);
@@ -1779,6 +1854,10 @@ function syncFloatingLauncherUi(precomputedMetrics = null) {
         subEl.textContent = settings.enabled
             ? `Контекст: ${metrics.fillPercentOfMax}%`
             : 'Выключено';
+    }
+    const miniPctEl = fab.querySelector('#sm_fab_pct_mini');
+    if (miniPctEl) {
+        miniPctEl.textContent = settings.enabled ? `${metrics.fillPercentOfMax}%` : 'OFF';
     }
 }
 
