@@ -124,7 +124,7 @@ function getSTContext() {
 
 function getSettings() {
     const ctx = getSTContext();
-    if (!ctx) return structuredClone(DEFAULT_SETTINGS);
+    if (!ctx?.extensionSettings) return structuredClone(DEFAULT_SETTINGS);
     const bag = ctx.extensionSettings;
     if (!bag[EXTENSION_KEY]) {
         bag[EXTENSION_KEY] = structuredClone(DEFAULT_SETTINGS);
@@ -843,7 +843,7 @@ async function refreshVaultUi() {
         badge.className = `sm-badge ${hasPlugin ? '' : 'sm-badge-warn'}`;
         badge.title = hasPlugin
             ? (store.storagePathHint || 'Серверный плагин Sillymory активен')
-            : 'Плагин не отвечает. Включи enableServerPlugins: true, положи plugins/sillymory/index.mjs и перезапусти SillyTavern.';
+            : `Плагин не отвечает: ${store.pluginProbeError || 'неизвестная ошибка'}. Проверь /api/plugins/sillymory/ping, путь plugins/sillymory/index.mjs и перезапусти SillyTavern.`;
         badge.onclick = async () => {
             if (hasPlugin) return;
             const active = await store.probePlugin(true);
@@ -991,25 +991,25 @@ export async function openMemoryStudioModal(initialScope = '') {
                 </div>
                 <div class="sm-studio-toolbar">
                     <button id="sm_st_curate_btn" class="menu_button sm-btn-sm" type="button" title="Принудительно запустить куратора памяти по последним сообщениям">
-                        <i class="fa-solid fa-wand-magic-sparkles"></i> Куратор
+                        <i class="fa-solid fa-wand-magic-sparkles"></i><span class="sm-btn-label">Куратор</span>
                     </button>
                     <button id="sm_st_mode_btn" class="menu_button sm-btn-sm sm-btn-accent" type="button">
-                        <i class="fa-solid fa-code"></i> Режим: Карточки
+                        <i class="fa-solid fa-code"></i><span class="sm-btn-label">Режим: Карточки</span>
                     </button>
                     <button id="sm_st_new_btn" class="menu_button sm-btn-sm" type="button">
-                        <i class="fa-solid fa-plus"></i> Новый .md
+                        <i class="fa-solid fa-plus"></i><span class="sm-btn-label">Новый .md</span>
                     </button>
                     <button id="sm_st_undo_btn" class="menu_button sm-btn-sm" type="button">
-                        <i class="fa-solid fa-rotate-left"></i> Undo
+                        <i class="fa-solid fa-rotate-left"></i><span class="sm-btn-label">Undo</span>
                     </button>
                     <button id="sm_st_panel_btn" class="menu_button sm-btn-sm" type="button" title="Показать/скрыть правую панель связей и истории">
-                        <i class="fa-solid fa-table-columns"></i> Связи
+                        <i class="fa-solid fa-table-columns"></i><span class="sm-btn-label">Связи</span>
                     </button>
                     <button id="sm_st_settings_btn" class="menu_button sm-btn-sm" type="button" title="Перейти к настройкам Sillymory в панели расширений">
                         <i class="fa-solid fa-gear"></i>
                     </button>
                     <button id="sm_st_close_btn" class="menu_button sm-btn-sm" type="button">
-                        <i class="fa-solid fa-xmark"></i> Закрыть
+                        <i class="fa-solid fa-xmark"></i><span class="sm-btn-label">Закрыть</span>
                     </button>
                 </div>
             </div>
@@ -1067,7 +1067,7 @@ export async function openMemoryStudioModal(initialScope = '') {
             display: 'flex', overflow: 'hidden', zIndex: '2147483000', padding: '0',
         });
         Object.assign(studioWindow?.style || {}, {
-            width: '100vw', height: '100dvh', minHeight: '100vh', maxHeight: 'none',
+            width: '100vw', height: '100dvh', minHeight: '0', maxHeight: 'none',
             flex: '1 1 auto', borderRadius: '0', border: '0',
         });
     }
@@ -2210,6 +2210,8 @@ function clampFabCoords(left, top, elWidth = 148, elHeight = 44) {
     };
 }
 
+let fabViewportBound = false;
+
 function syncFloatingLauncherUi(precomputedMetrics = null) {
     if (typeof document === 'undefined') return;
     const settings = getSettings();
@@ -2220,6 +2222,9 @@ function syncFloatingLauncherUi(precomputedMetrics = null) {
         fab?.remove();
         return;
     }
+
+    // Keep the launcher in the top-level document. ST drawers can transform or clip descendants.
+    if (fab && fab.parentElement !== document.body) document.body.appendChild(fab);
 
     if (!fab) {
         fab = document.createElement('button');
@@ -2332,25 +2337,29 @@ function syncFloatingLauncherUi(precomputedMetrics = null) {
         const reclampOnViewport = () => {
             const cur = document.getElementById('sm_floating_launcher');
             if (!cur) return;
-            // Hide FAB while mobile virtual keyboard shrinks viewport heavily so it never blocks typing
-            const vv = window.visualViewport;
-            const activeEl = document.activeElement;
-            const typingTarget = activeEl && (
-                /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName) || activeEl.isContentEditable
-            );
-            const kbdOpen = Boolean(
-                vv && typingTarget && window.innerWidth <= 900 && vv.height < window.innerHeight * 0.72
-            );
-            cur.classList.toggle('is-kbd-hidden', kbdOpen);
-
+            // Keep the launcher visible; it is docked above ST's composer and must remain the escape hatch.
+            cur.classList.remove('is-kbd-hidden');
             const s = getSettings();
-            if (!Number.isFinite(s.floatingButton?.left) || !Number.isFinite(s.floatingButton?.top)) return;
-            const clamped = clampFabCoords(s.floatingButton.left, s.floatingButton.top, cur.offsetWidth, cur.offsetHeight);
-            cur.style.left = `${clamped.left}px`;
-            cur.style.top = `${clamped.top}px`;
+            if (Number.isFinite(s.floatingButton?.left) && Number.isFinite(s.floatingButton?.top)) {
+                const clamped = clampFabCoords(s.floatingButton.left, s.floatingButton.top, cur.offsetWidth, cur.offsetHeight);
+                cur.style.left = `${clamped.left}px`;
+                cur.style.top = `${clamped.top}px`;
+            } else {
+                cur.style.left = '';
+                cur.style.top = '';
+                cur.style.right = '';
+                cur.style.bottom = '';
+            }
         };
-        window.addEventListener('resize', reclampOnViewport);
-        window.visualViewport?.addEventListener('resize', reclampOnViewport);
+        if (!fabViewportBound) {
+            fabViewportBound = true;
+            window.addEventListener('resize', reclampOnViewport);
+            window.addEventListener('pageshow', reclampOnViewport);
+            window.addEventListener('focusin', reclampOnViewport);
+            window.addEventListener('focusout', reclampOnViewport);
+            window.visualViewport?.addEventListener('resize', reclampOnViewport);
+            window.visualViewport?.addEventListener('scroll', reclampOnViewport);
+        }
         requestAnimationFrame(reclampOnViewport);
     }
 
@@ -2421,16 +2430,21 @@ function attachWandMenuButtons() {
 }
 
 // Boot inside SillyTavern browser UI (no-op when imported inside Node unit tests)
-if (typeof window !== 'undefined' && typeof document !== 'undefined' && globalThis.jQuery) {
-    globalThis.jQuery(async () => {
-        try {
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    let bootPromise = null;
+    const boot = async () => {
+        if (bootPromise) return bootPromise;
+        bootPromise = (async () => {
             const ctx = getSTContext();
+            // Create the launcher before the optional settings drawer: a slow/blocked HTML fetch must not hide it.
+            syncFloatingLauncherUi();
             const settingsUrl = new URL('./settings.html', import.meta.url).href;
-            const html = await fetch(settingsUrl).then(r => r.text());
+            const response = await fetch(settingsUrl);
+            if (!response.ok) throw new Error(`settings.html HTTP ${response.status}`);
+            const html = await response.text();
             const container = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
-            if (container) {
-                container.insertAdjacentHTML('beforeend', html);
-            }
+            if (!container) throw new Error('SillyTavern extensions settings container is not ready');
+            if (!document.getElementById('sillymory_settings')) container.insertAdjacentHTML('beforeend', html);
 
             bindControls();
             attachWandMenuButtons();
@@ -2470,10 +2484,19 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && globalTh
                 }
             }
             console.log(`[Sillymory] Loaded (${EXTENSION_FOLDER})`);
-        } catch (err) {
+        })().catch(err => {
+            bootPromise = null;
             console.error('[Sillymory] Initialization failed:', err);
-        }
-    });
+        });
+        return bootPromise;
+    };
+    if (globalThis.jQuery) globalThis.jQuery(boot);
+    else if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
+    else boot();
+    window.addEventListener('pageshow', () => { if (!document.getElementById('sillymory_settings')) boot(); }, { once: false });
+    const retryBoot = () => { if (!document.getElementById('sillymory_settings')) boot(); };
+    window.setTimeout(retryBoot, 800);
+    window.setTimeout(retryBoot, 2500);
 }
 
 export { applyMemoryOperations, undoMemoryTransaction };

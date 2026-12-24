@@ -594,9 +594,10 @@
 }
 
 .sm-fab.is-kbd-hidden {
-    opacity: 0;
-    pointer-events: none;
-    transform: translateY(10px) scale(0.92);
+    /* Kept for compatibility with old persisted DOM; the launcher is never hidden automatically. */
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
 }
 
 .sm-fab-mini-pct {
@@ -819,7 +820,7 @@
         width: 100vw !important;
         height: 100vh !important;
         height: 100dvh !important;
-        min-height: 100vh !important;
+        min-height: 0 !important;
         max-height: none !important;
         flex: 1 1 auto;
         border-radius: 0;
@@ -841,15 +842,26 @@
     }
     .sm-studio-toolbar {
         width: 100%;
-        justify-content: space-between;
-        gap: 5px;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
     }
     .sm-studio-toolbar .sm-btn-sm {
-        flex: 1 1 auto;
-        min-height: 38px;
+        width: 100%;
+        min-width: 0;
+        min-height: 40px;
         justify-content: center;
         text-align: center;
-        padding: 6px 8px !important;
+        padding: 6px 7px !important;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    #sm_st_settings_btn {
+        grid-column: span 1;
+    }
+    #sm_st_close_btn {
+        grid-column: span 1;
     }
     #sm_st_panel_btn {
         display: none !important; /* Replaced by the dedicated 3-tab mobile switcher bar */
@@ -863,13 +875,16 @@
     .sm-studio-body.hide-right-panel,
     .sm-studio-body.force-right-panel {
         display: flex;
+        flex: 1 1 0;
+        min-height: 0;
         flex-direction: column;
     }
     .sm-studio-left,
     .sm-studio-center,
     .sm-studio-right {
         display: none !important;
-        flex: 1;
+        flex: 1 1 0;
+        min-height: 0;
         width: 100%;
         border: 0 !important;
     }
@@ -921,17 +936,59 @@
 
     /* 4. Compact mobile FAB pill above ST's bottom send bar so it never blocks chat reading */
     .sm-fab {
-        right: max(10px, env(safe-area-inset-right, 0px));
-        bottom: calc(114px + env(safe-area-inset-bottom, 0px));
-        height: 42px;
+        left: auto;
+        top: auto;
+        right: max(12px, env(safe-area-inset-right, 0px));
+        bottom: calc(118px + env(safe-area-inset-bottom, 0px));
+        width: 52px !important;
+        min-width: 52px;
+        height: 52px !important;
         padding: 0 11px 0 8px;
         gap: 6px;
     }
     .sm-fab-meta {
-        display: none;
+        display: none !important;
     }
     .sm-fab-mini-pct {
         display: inline-block;
+        font-size: 11px;
+    }
+    .sm-fab-orb {
+        width: 30px;
+        height: 30px;
+        font-size: 16px;
+    }
+}
+
+@media (max-width: 480px) {
+    .sm-studio-topbar {
+        padding: 8px;
+        gap: 6px;
+    }
+    .sm-studio-title {
+        min-height: 28px;
+        font-size: 0.88em;
+    }
+    .sm-studio-toolbar {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 5px;
+    }
+    .sm-studio-toolbar .sm-btn-sm {
+        min-height: 42px;
+        padding: 7px 4px !important;
+        font-size: 0;
+        gap: 0;
+    }
+    .sm-studio-toolbar .sm-btn-sm i {
+        font-size: 16px;
+    }
+    .sm-studio-toolbar .sm-btn-label {
+        display: none;
+    }
+    .sm-mob-tab {
+        padding-inline: 4px;
+        gap: 3px;
+        font-size: 0.76em;
     }
 }
 

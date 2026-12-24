@@ -105,7 +105,8 @@ export async function init(router, options = {}) {
     router.get('/ping', (_req, res) => {
         return res.json({
             ok: true,
-            version: '1.0.0',
+            plugin: 'sillymory',
+            version: '1.1.0',
             storageRoot: rootDir,
         });
     });

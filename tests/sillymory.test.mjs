@@ -1049,7 +1049,7 @@ test('12. Storage plugin probe retries after SillyTavern is restarted without re
     let online = false;
     const store = new HybridMemoryStore({
         fetchImpl: async () => online
-            ? new Response(JSON.stringify({ ok: true, storageRoot: '/data/default-user/sillymory' }), { status: 200 })
+            ? new Response(JSON.stringify({ ok: true, plugin: 'sillymory', storageRoot: '/data/default-user/sillymory' }), { status: 200 })
             : new Response('offline', { status: 503 }),
     });
 
@@ -1057,4 +1057,24 @@ test('12. Storage plugin probe retries after SillyTavern is restarted without re
     online = true;
     assert.equal(await store.probePlugin(), true);
     assert.equal(store.storagePathHint, '/data/default-user/sillymory');
+});
+
+test('13. Native fetch is bound when the store calls the real browser transport', async () => {
+    const previousFetch = globalThis.fetch;
+    const receiver = { expected: 'globalThis' };
+    globalThis.fetch = function () {
+        assert.equal(this, globalThis);
+        return Promise.resolve(new Response(JSON.stringify({
+            ok: true,
+            plugin: 'sillymory',
+            storageRoot: '/data/default-user/sillymory',
+        }), { status: 200 }));
+    };
+    try {
+        const store = new HybridMemoryStore();
+        assert.equal(await store.probePlugin(), true);
+        assert.equal(store.storagePathHint, '/data/default-user/sillymory');
+    } finally {
+        globalThis.fetch = previousFetch;
+    }
 });

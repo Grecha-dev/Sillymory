@@ -24,7 +24,10 @@ export class HybridMemoryStore {
      * }} env
      */
     constructor(env = {}) {
-        this.fetchImpl = env.fetchImpl || globalThis.fetch;
+        // Native window.fetch needs its global receiver; calling it as a store method throws in browsers.
+        this.fetchImpl = env.fetchImpl || (typeof globalThis.fetch === 'function'
+            ? globalThis.fetch.bind(globalThis)
+            : null);
         this.getRequestHeaders = env.getRequestHeaders || (() => ({ 'Content-Type': 'application/json' }));
         this.getBrowserBag = env.getBrowserBag || (() => this._memFallback);
         this.saveBrowserBag = env.saveBrowserBag || (() => {});
@@ -38,6 +41,7 @@ export class HybridMemoryStore {
         this.pluginAvailable = null; // null = unknown, true = disk plugin active, false = browser fallback
         this.deltaSupported = null;  // null = unknown, true = /bundle-delta works, false = legacy /bundle only
         this.storagePathHint = '';
+        this.pluginProbeError = '';
         // In-memory write-through file & version cache keyed by `${scope}:${scopeId}`
         this._scopeFileCache = new Map();
     }
@@ -48,6 +52,7 @@ export class HybridMemoryStore {
         if (this.pluginAvailable === true && !force) return true;
         if (typeof this.fetchImpl !== 'function') {
             this.pluginAvailable = false;
+            this.pluginProbeError = 'В браузере недоступен fetch';
             return false;
         }
         try {
@@ -57,14 +62,17 @@ export class HybridMemoryStore {
             });
             if (!res.ok) {
                 this.pluginAvailable = false;
+                this.pluginProbeError = `HTTP ${res.status}`;
                 return false;
             }
             const data = await res.json();
-            this.pluginAvailable = Boolean(data?.ok);
+            this.pluginAvailable = Boolean(data?.ok && (data.plugin === undefined || data.plugin === 'sillymory'));
             this.storagePathHint = data?.storageRoot || '';
+            this.pluginProbeError = this.pluginAvailable ? '' : 'Ответ плагина не содержит ok: true';
             return this.pluginAvailable;
-        } catch {
+        } catch (error) {
             this.pluginAvailable = false;
+            this.pluginProbeError = error?.message || 'Не удалось обратиться к /ping';
             return false;
         }
     }

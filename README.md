@@ -113,7 +113,7 @@ Invoke-WebRequest "https://raw.githubusercontent.com/Grecha-dev/Sillymory/main/s
    ```yaml
    enableServerPlugins: true
    ```
-4. Перезапусти консоль SillyTavern. При старте в консоли появится строка `[sillymory] Server plugin ready. Vault root: ...`, а в настройках загорится зелёный **`💾 Диск`**.
+4. Перезапусти консоль SillyTavern. При старте в консоли появится строка `[sillymory] Server plugin ready. Vault root: ...`, а в настройках загорится зелёный **`💾 На диске (Obsidian)`**. Если бейдж не меняется, открой DevTools именно на странице Таверны и выполни `fetch('/api/plugins/sillymory/ping').then(r => r.text()).then(console.log)`: `404` означает неправильную папку/имя плагина, `401/403` — авторизацию ST, HTML вместо JSON — не тот сервер/порт. После установки нажми `↻` рядом с бейджем.
 
 ---
 
