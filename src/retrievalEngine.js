@@ -14,7 +14,7 @@
  *  - 1-hop `[[wiki-link]]` neighbor expansion surfaces linked sub-memories when an index or cross-referenced block hits.
  */
 
-import { parseMarkdownDocument, summarizeBlock, toWikiStem } from './markdownBlocks.js';
+import { contentHash, parseMarkdownDocument, summarizeBlock, toWikiStem } from './markdownBlocks.js';
 import { cosineSimilarity, embedTexts, evaluateDecisions } from './apiClients.js';
 
 export const DEFAULT_RETRIEVAL_CONFIG = Object.freeze({
@@ -60,63 +60,228 @@ export const STORY_STATE_FILE = '_story_state.md';
  *   byStem: Map<string, Array<object>>,
  * }}
  */
-export function buildMemoryCorpus(rawFiles = []) {
+/**
+ * Compile a single parsed file entry into block items + precompiled hook regexes.
+ */
+function compileDocumentEntry(scope, fileName, content) {
+    const doc = parseMarkdownDocument(content, fileName);
+    const stem = toWikiStem(doc.fileName).toLowerCase();
+    const docWithScope = {
+        scope,
+        ...doc,
+        compiledIndexHooks: (!doc.meta.archived && doc.meta.kind === 'index')
+            ? compileHookMatchers(dedupeStrings([...doc.meta.hooks, doc.title]))
+            : null,
+    };
+
+    const docBlocks = [];
+    let anchorEntry = null;
+    let indexStemEntry = null;
+
+    if (!doc.meta.archived) {
+        if (doc.meta.kind === 'anchor' || doc.fileName.toLowerCase() === STORY_STATE_FILE) {
+            anchorEntry = { scope, doc };
+        } else if (doc.meta.kind === 'index') {
+            indexStemEntry = { scope, doc, isIndex: true, links: doc.meta.links };
+        } else {
+            for (const block of doc.blocks) {
+                const combinedHooks = dedupeStrings([
+                    ...doc.meta.hooks,
+                    ...(doc.title ? [doc.title] : []),
+                    ...block.hooks,
+                ]);
+                const combinedLinks = dedupeStrings([...doc.meta.links, ...block.links]);
+                const uid = `${scope}:${doc.fileName}#${block.id}`;
+                const embedText = doc.title ? `${doc.title}: ${block.text}` : block.text;
+                docBlocks.push({
+                    uid,
+                    scope,
+                    fileName: doc.fileName,
+                    stem,
+                    docTitle: doc.title,
+                    id: block.id,
+                    text: block.text,
+                    hash: block.hash,
+                    hooks: combinedHooks,
+                    compiledHooks: compileHookMatchers(combinedHooks),
+                    links: combinedLinks,
+                    embedText,
+                });
+            }
+        }
+    }
+
+    return {
+        scope,
+        fileName: doc.fileName,
+        stem,
+        rawRef: content,
+        rawLen: content.length,
+        rawHash: contentHash(content),
+        docWithScope,
+        docBlocks,
+        anchorEntry,
+        indexStemEntry,
+    };
+}
+
+/**
+ * Assemble the aggregated `{ documents, blocks, anchors, byStem }` view from compiled per-file records.
+ */
+function assembleCorpusFromCompiled(compiledList) {
     const documents = [];
     const blocks = [];
     const anchors = [];
     const byStem = new Map();
 
-    for (const entry of rawFiles) {
-        if (!entry?.content) continue;
-        const scope = entry.scope === 'character' ? 'character' : 'chat';
-        const doc = parseMarkdownDocument(entry.content, entry.fileName);
-        documents.push({ scope, ...doc });
+    for (const rec of compiledList) {
+        documents.push(rec.docWithScope);
+        if (rec.docWithScope.meta.archived) continue;
 
-        if (doc.meta.archived) continue;
+        if (!byStem.has(rec.stem)) byStem.set(rec.stem, []);
 
-        const stem = toWikiStem(doc.fileName).toLowerCase();
-        if (!byStem.has(stem)) byStem.set(stem, []);
-
-        // Compact scene-continuity anchor (`_story_state.md` / `kind: anchor`) is handled separately from normal recall
-        if (doc.meta.kind === 'anchor' || doc.fileName.toLowerCase() === STORY_STATE_FILE) {
-            anchors.push({ scope, doc });
+        if (rec.anchorEntry) {
+            anchors.push(rec.anchorEntry);
             continue;
         }
-
-        // Navigation-only index files aren't injected directly; their links route to child files
-        if (doc.meta.kind === 'index') {
-            byStem.get(stem).push({ scope, doc, isIndex: true, links: doc.meta.links });
+        if (rec.indexStemEntry) {
+            byStem.get(rec.stem).push(rec.indexStemEntry);
             continue;
         }
-
-        for (const block of doc.blocks) {
-            const combinedHooks = dedupeStrings([
-                ...doc.meta.hooks,
-                ...(doc.title ? [doc.title] : []),
-                ...block.hooks,
-            ]);
-            const combinedLinks = dedupeStrings([...doc.meta.links, ...block.links]);
-            const uid = `${scope}:${doc.fileName}#${block.id}`;
-            const embedText = doc.title ? `${doc.title}: ${block.text}` : block.text;
-            const item = {
-                uid,
-                scope,
-                fileName: doc.fileName,
-                stem,
-                docTitle: doc.title,
-                id: block.id,
-                text: block.text,
-                hash: block.hash,
-                hooks: combinedHooks,
-                links: combinedLinks,
-                embedText,
-            };
+        for (const item of rec.docBlocks) {
             blocks.push(item);
-            byStem.get(stem).push(item);
+            byStem.get(rec.stem).push(item);
         }
     }
 
     return { documents, blocks, anchors, byStem };
+}
+
+export function buildMemoryCorpus(rawFiles = []) {
+    const compiled = [];
+    for (const entry of rawFiles) {
+        if (!entry?.content) continue;
+        const scope = entry.scope === 'character' ? 'character' : 'chat';
+        compiled.push(compileDocumentEntry(scope, entry.fileName, entry.content));
+    }
+    return {
+        ...assembleCorpusFromCompiled(compiled),
+        cacheStats: {
+            totalFiles: compiled.length,
+            reparsedFiles: compiled.length,
+            reusedFiles: 0,
+            unchangedHit: false,
+        },
+    };
+}
+
+/**
+ * Incremental Corpus Index for large vaults (500–5,000+ `.md` files):
+ *  - Caches parsed ASTs, block hashes, `[[wiki-links]]`, and precompiled Unicode/Cyrillic hook regexes per `${scope}:${fileName}`.
+ *  - Fast reference/hash diff: if 0 files changed since last turn, returns the existing corpus snapshot in `O(1)`
+ *    without reparsing Markdown or rebuilding arrays/maps!
+ *  - If 1–2 files changed out of 2,000, reparses ONLY those 1–2 files and reuses the other 1,998 compiled records!
+ */
+export class IncrementalCorpusIndex {
+    constructor() {
+        /** @type {Map<string, ReturnType<typeof compileDocumentEntry>>} */
+        this._records = new Map();
+        this._orderedKeys = [];
+        this._cachedSnapshot = null;
+    }
+
+    clear() {
+        this._records.clear();
+        this._orderedKeys = [];
+        this._cachedSnapshot = null;
+    }
+
+    get size() {
+        return this._records.size;
+    }
+
+    /**
+     * Sync index against `rawFiles` (`Array<{ scope, fileName, content }>`) and return the up-to-date corpus + `cacheStats`.
+     */
+    sync(rawFiles = []) {
+        let reparsedFiles = 0;
+        let reusedFiles = 0;
+        let orderChanged = false;
+        const nextKeys = [];
+        const seenKeys = new Set();
+
+        for (const entry of rawFiles) {
+            if (!entry?.content) continue;
+            const scope = entry.scope === 'character' ? 'character' : 'chat';
+            const key = `${scope}:${entry.fileName}`;
+            if (seenKeys.has(key)) continue;
+            seenKeys.add(key);
+
+            const idx = nextKeys.length;
+            nextKeys.push(key);
+            if (this._orderedKeys[idx] !== key) orderChanged = true;
+
+            const existing = this._records.get(key);
+            if (existing) {
+                // Fast-path 1: exact JS string reference match (zero hashing!)
+                if (existing.rawRef === entry.content) {
+                    reusedFiles += 1;
+                    continue;
+                }
+                // Fast-path 2: same length + same FNV-1a contentHash (e.g. re-serialized identical content)
+                if (existing.rawLen === entry.content.length && existing.rawHash === contentHash(entry.content)) {
+                    existing.rawRef = entry.content;
+                    reusedFiles += 1;
+                    continue;
+                }
+            }
+
+            // File is new or modified -> parse & compile ONLY this file
+            this._records.set(key, compileDocumentEntry(scope, entry.fileName, entry.content));
+            reparsedFiles += 1;
+        }
+
+        // Prune deleted / out-of-scope files
+        let removedFiles = 0;
+        if (this._records.size !== seenKeys.size) {
+            for (const oldKey of this._records.keys()) {
+                if (!seenKeys.has(oldKey)) {
+                    this._records.delete(oldKey);
+                    removedFiles += 1;
+                }
+            }
+        }
+        if (nextKeys.length !== this._orderedKeys.length) orderChanged = true;
+
+        // O(1) instant return when nothing changed at all!
+        if (this._cachedSnapshot && reparsedFiles === 0 && removedFiles === 0 && !orderChanged) {
+            return {
+                ...this._cachedSnapshot,
+                cacheStats: {
+                    totalFiles: nextKeys.length,
+                    reparsedFiles: 0,
+                    reusedFiles,
+                    removedFiles: 0,
+                    unchangedHit: true,
+                },
+            };
+        }
+
+        this._orderedKeys = nextKeys;
+        const compiledList = nextKeys.map(k => this._records.get(k)).filter(Boolean);
+        this._cachedSnapshot = assembleCorpusFromCompiled(compiledList);
+
+        return {
+            ...this._cachedSnapshot,
+            cacheStats: {
+                totalFiles: nextKeys.length,
+                reparsedFiles,
+                reusedFiles,
+                removedFiles,
+                unchangedHit: false,
+            },
+        };
+    }
 }
 
 function dedupeStrings(list) {
@@ -134,6 +299,60 @@ function dedupeStrings(list) {
 }
 
 /**
+ * Precompile hook strings into reusable Unicode word-boundary & Russian/Cyrillic inflection RegExps
+ * once per file edit, so per-turn retrieval never recompiles RegExps across 1,000+ blocks!
+ */
+export function compileHookMatchers(hooks = []) {
+    if (!Array.isArray(hooks) || hooks.length === 0) return [];
+    const compiled = [];
+    for (const rawHook of hooks) {
+        const hook = String(rawHook ?? '').trim().toLowerCase();
+        if (hook.length < 2) continue;
+        const escaped = escapeRegExp(hook);
+        const exactRe = new RegExp(`(?:^|[^\\p{L}\\p{N}_])${escaped}(?:$|[^\\p{L}\\p{N}_])`, 'iu');
+
+        let stemRe = null;
+        const words = hook.split(/\s+/).filter(Boolean);
+        if (words.every(w => w.length >= 4)) {
+            const stemPattern = words
+                .map(w => {
+                    const stemLen = w.length >= 6 ? w.length - 2 : w.length - 1;
+                    return `${escapeRegExp(w.slice(0, stemLen))}[\\p{L}]{0,3}`;
+                })
+                .join('\\s+');
+            stemRe = new RegExp(`(?:^|[^\\p{L}\\p{N}_])${stemPattern}(?:$|[^\\p{L}\\p{N}_])`, 'iu');
+        }
+        compiled.push({ rawHook, exactRe, stemRe });
+    }
+    return compiled;
+}
+
+function scoreCompiledHooks(compiledMatchers, lowerSceneText) {
+    if (!lowerSceneText || !Array.isArray(compiledMatchers) || !compiledMatchers.length) {
+        return { matched: false, score: 0, matchedHooks: [] };
+    }
+    const matchedHooks = [];
+    let bestScore = 0;
+
+    for (const m of compiledMatchers) {
+        if (m.exactRe.test(lowerSceneText)) {
+            matchedHooks.push(m.rawHook);
+            bestScore = Math.max(bestScore, 1.0);
+            continue;
+        }
+        if (m.stemRe && m.stemRe.test(lowerSceneText)) {
+            matchedHooks.push(m.rawHook);
+            bestScore = Math.max(bestScore, 0.88);
+        }
+    }
+    return {
+        matched: matchedHooks.length > 0,
+        score: bestScore,
+        matchedHooks,
+    };
+}
+
+/**
  * Match Unicode hooks against scene text.
  * Supports exact word/phrase match AND light Russian/Unicode inflection stemming
  * (e.g. hook `"Алиса"` matches `"Алису"`, `"Алисой"`, `"Алисе"`).
@@ -143,46 +362,7 @@ export function scoreHookMatch(hooks, sceneText) {
     if (!hay || !Array.isArray(hooks) || !hooks.length) {
         return { matched: false, score: 0, matchedHooks: [] };
     }
-
-    const matchedHooks = [];
-    let bestScore = 0;
-
-    for (const rawHook of hooks) {
-        const hook = String(rawHook ?? '').trim().toLowerCase();
-        if (hook.length < 2) continue;
-
-        // Exact word-boundary match (Unicode letters/numbers aware)
-        const escaped = escapeRegExp(hook);
-        const exactRe = new RegExp(`(?:^|[^\\p{L}\\p{N}_])${escaped}(?:$|[^\\p{L}\\p{N}_])`, 'iu');
-        if (exactRe.test(hay)) {
-            matchedHooks.push(rawHook);
-            bestScore = Math.max(bestScore, 1.0);
-            continue;
-        }
-
-        // Inflection stem match for single/multi-word Russian/Unicode names >= 4 chars
-        // e.g. "алиса" -> stem "алис" + up to 3 inflection letters ("алису", "алисой")
-        const words = hook.split(/\s+/).filter(Boolean);
-        if (words.every(w => w.length >= 4)) {
-            const stemPattern = words
-                .map(w => {
-                    const stemLen = w.length >= 6 ? w.length - 2 : w.length - 1;
-                    return `${escapeRegExp(w.slice(0, stemLen))}[\\p{L}]{0,3}`;
-                })
-                .join('\\s+');
-            const stemRe = new RegExp(`(?:^|[^\\p{L}\\p{N}_])${stemPattern}(?:$|[^\\p{L}\\p{N}_])`, 'iu');
-            if (stemRe.test(hay)) {
-                matchedHooks.push(rawHook);
-                bestScore = Math.max(bestScore, 0.88);
-            }
-        }
-    }
-
-    return {
-        matched: matchedHooks.length > 0,
-        score: bestScore,
-        matchedHooks,
-    };
+    return scoreCompiledHooks(compileHookMatchers(hooks), hay);
 }
 
 function escapeRegExp(s) {
@@ -265,6 +445,8 @@ export async function syncCorpusEmbeddings({
 export async function retrieveMemoriesForTurn({
     messages = [],
     rawFiles = [],
+    corpus: prebuiltCorpus = null,
+    corpusIndex = null,
     turnNumber = 1,
     hasHiddenHistory = false,
     cooldownMap = {},
@@ -279,6 +461,7 @@ export async function retrieveMemoriesForTurn({
     const trace = {
         turnNumber,
         totalBlocks: 0,
+        corpusCache: null,
         embeddedNewBlocks: 0,
         hookHits: [],
         semanticTopK: [],
@@ -292,10 +475,14 @@ export async function retrieveMemoriesForTurn({
         latencyMs: 0,
     };
 
-    const corpus = buildMemoryCorpus(rawFiles);
+    const corpus = prebuiltCorpus
+        ? prebuiltCorpus
+        : corpusIndex
+            ? corpusIndex.sync(rawFiles)
+            : buildMemoryCorpus(rawFiles);
     trace.totalBlocks = corpus.blocks.length;
+    trace.corpusCache = corpus.cacheStats || null;
     trace.anchorActive = false;
-
     const anchorText = (cfg.injectSceneAnchor !== false && (hasHiddenHistory || cfg.alwaysInjectAnchor))
         ? extractAnchorPromptText(corpus.anchors)
         : '';
@@ -317,11 +504,14 @@ export async function retrieveMemoriesForTurn({
 
     const candidateMap = new Map(); // uid -> candidate record
 
-    // ---- Stage 1: Hook Matching ----
+    // ---- Stage 1: Hook Matching (uses precompiled Unicode/Cyrillic matchers!) ----
     if (cfg.enableHooks) {
+        const lowerScene = sceneText.toLowerCase();
         const hookMatches = [];
         for (const block of corpus.blocks) {
-            const res = scoreHookMatch(block.hooks, sceneText);
+            const res = block.compiledHooks
+                ? scoreCompiledHooks(block.compiledHooks, lowerScene)
+                : scoreHookMatch(block.hooks, sceneText);
             if (res.matched) {
                 hookMatches.push({ block, hookScore: res.score, matchedHooks: res.matchedHooks });
             }
@@ -330,8 +520,9 @@ export async function retrieveMemoriesForTurn({
         if (cfg.followWikiLinks) {
             for (const doc of corpus.documents) {
                 if (doc.meta.archived || doc.meta.kind !== 'index') continue;
-                const indexHooks = dedupeStrings([...doc.meta.hooks, doc.title]);
-                const res = scoreHookMatch(indexHooks, sceneText);
+                const res = doc.compiledIndexHooks
+                    ? scoreCompiledHooks(doc.compiledIndexHooks, lowerScene)
+                    : scoreHookMatch(dedupeStrings([...doc.meta.hooks, doc.title]), sceneText);
                 if (res.matched) {
                     for (const linkStem of doc.meta.links) {
                         const targets = corpus.byStem.get(linkStem.toLowerCase()) || [];

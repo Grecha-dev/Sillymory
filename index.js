@@ -24,7 +24,12 @@ import {
     toWikiStem,
 } from './src/markdownBlocks.js';
 import { embedTexts, evaluateDecisions } from './src/apiClients.js';
-import { buildMemoryCorpus, DEFAULT_RETRIEVAL_CONFIG, retrieveMemoriesForTurn } from './src/retrievalEngine.js';
+import {
+    buildMemoryCorpus,
+    DEFAULT_RETRIEVAL_CONFIG,
+    IncrementalCorpusIndex,
+    retrieveMemoriesForTurn,
+} from './src/retrievalEngine.js';
 import {
     applyMemoryOperations,
     DEFAULT_ORGANIZER_CONFIG,
@@ -88,6 +93,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
 });
 
 let runtimeStore = null;
+let runtimeCorpusIndex = new IncrementalCorpusIndex();
+let runtimeCorpusScopeSig = '';
 let curatorBusy = false;
 let lastTurnTrace = null;
 let lastInjectedBlocks = [];
@@ -367,15 +374,26 @@ export async function runPreGenerationRecall(ephemeralChat, type, contextSize = 
         return null;
     }
 
+    const scopeSig = scopes.map(s => `${s.scope}:${s.scopeId}`).join('|');
+    if (scopeSig !== runtimeCorpusScopeSig) {
+        runtimeCorpusIndex.clear();
+        runtimeCorpusScopeSig = scopeSig;
+    }
+
     const rawFiles = [];
+    let deltaChangedTotal = 0;
+    let deltaDeletedTotal = 0;
     for (const s of scopes) {
-        const { filesMap } = await store.loadAllFiles(s.scope, s.scopeId);
+        const { filesMap, deltaStats } = await store.loadAllFiles(s.scope, s.scopeId);
+        deltaChangedTotal += deltaStats?.changedCount || 0;
+        deltaDeletedTotal += deltaStats?.deletedCount || 0;
         for (const [fileName, content] of Object.entries(filesMap)) {
             rawFiles.push({ scope: s.scope, fileName, content });
         }
     }
 
     if (rawFiles.length === 0) {
+        runtimeCorpusIndex.clear();
         setPromptInjection('', settings);
         refreshContextMeterUi(contextSize);
         return null;
@@ -393,6 +411,7 @@ export async function runPreGenerationRecall(ephemeralChat, type, contextSize = 
     const result = await retrieveMemoriesForTurn({
         messages,
         rawFiles,
+        corpusIndex: runtimeCorpusIndex,
         turnNumber,
         hasHiddenHistory,
         cooldownMap,
@@ -402,6 +421,7 @@ export async function runPreGenerationRecall(ephemeralChat, type, contextSize = 
         decisionSlot: settings.decisionSlot,
         transport,
     });
+    result.trace.diskDelta = { changed: deltaChangedTotal, deleted: deltaDeletedTotal };
 
     setPromptInjection(result.promptText, settings);
     saveChatCooldownState(result.cooldownMap);
@@ -839,8 +859,15 @@ function renderTraceBox() {
     const box = document.getElementById('sm_last_trace');
     if (!box || !lastTurnTrace) return;
     const t = lastTurnTrace;
+    const cc = t.corpusCache;
+    const corpusInfo = cc
+        ? (cc.unchangedHit
+            ? `Кэш корпуса: O(1) HIT (${cc.totalFiles} файлов, 0 перепарсено)`
+            : `Кэш корпуса: перепарсено ${cc.reparsedFiles}/${cc.totalFiles} (переиспользовано: ${cc.reusedFiles})`)
+        : '';
     const lines = [
         `Ход #${t.turnNumber} (${t.latencyMs} мс) · Активных блоков: ${t.totalBlocks} (новых векторов: ${t.embeddedNewBlocks}) · Якорь сцены: ${t.anchorActive ? 'ВКЛ' : '—'}`,
+        ...(corpusInfo ? [corpusInfo] : []),
         `Хуки: ${t.hookHits.length} · Top-K эмбеддинги: ${t.semanticTopK.length} · [[Ссылки]]: ${t.linkedCandidates.length} · Cooldown пропуск: ${t.cooldownSkipped.length}`,
         `Decision вызван: ${t.decisionCalled ? 'ДА' : 'НЕТ (условный байпас)'} · Впрыснуто в сцену: ${t.injected.length}`,
     ];
@@ -1549,6 +1576,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && globalTh
                 ctx.eventSource.on(ctx.event_types.CHAT_CHANGED, () => {
                     setPromptInjection('', getSettings());
                     lastInjectedBlocks = [];
+                    runtimeCorpusIndex.clear();
                     refreshVaultUi();
                 });
                 ctx.eventSource.on(ctx.event_types.MESSAGE_RECEIVED, () => {

@@ -36,7 +36,10 @@ export class HybridMemoryStore {
             hideState: { evacuatedUpTo: -1, batches: [] },
         };
         this.pluginAvailable = null; // null = unknown, true = disk plugin active, false = browser fallback
+        this.deltaSupported = null;  // null = unknown, true = /bundle-delta works, false = legacy /bundle only
         this.storagePathHint = '';
+        // In-memory write-through file & version cache keyed by `${scope}:${scopeId}`
+        this._scopeFileCache = new Map();
     }
 
     async probePlugin(force = false) {
@@ -80,39 +83,121 @@ export class HybridMemoryStore {
         return data;
     }
 
-    /** Return `{ filesMap: Record<fileName, content>, mode: 'disk'|'browser' }` for a scope. */
-    async loadAllFiles(scope, scopeId) {
-        if (!scopeId) return { filesMap: {}, mode: 'browser' };
-        if (await this.probePlugin()) {
-            const data = await this._pluginPost('/bundle', { scope, scopeId });
-            return { filesMap: data.files || {}, mode: 'disk' };
+    /**
+     * Return `{ filesMap, mode: 'disk'|'browser', deltaStats }` for a scope.
+     * Uses incremental `/bundle-delta` (`mtimeMs:size` metadata check) when the server plugin is active,
+     * transferring 0 file bodies over HTTP when nothing changed on disk (and catching external Obsidian edits!).
+     */
+    async loadAllFiles(scope, scopeId, { forceFull = false } = {}) {
+        if (!scopeId) {
+            return { filesMap: {}, mode: 'browser', deltaStats: { unchanged: true, changedCount: 0, deletedCount: 0 } };
         }
+        const cacheKey = `${scope}:${scopeId}`;
+
+        if (await this.probePlugin()) {
+            const cached = !forceFull ? this._scopeFileCache.get(cacheKey) : null;
+
+            if (cached && this.deltaSupported !== false) {
+                try {
+                    const delta = await this._pluginPost('/bundle-delta', {
+                        scope,
+                        scopeId,
+                        knownVersions: cached.versions,
+                    });
+                    this.deltaSupported = true;
+                    const changedNames = Object.keys(delta.changed || {});
+                    const deletedNames = Array.isArray(delta.deleted) ? delta.deleted : [];
+
+                    if (!delta.unchanged) {
+                        for (const [fn, body] of Object.entries(delta.changed || {})) {
+                            cached.files[fn] = body;
+                        }
+                        for (const del of deletedNames) {
+                            delete cached.files[del];
+                        }
+                        cached.versions = delta.versions || {};
+                    }
+
+                    return {
+                        filesMap: { ...cached.files },
+                        mode: 'disk',
+                        deltaStats: {
+                            unchanged: Boolean(delta.unchanged),
+                            changedCount: changedNames.length,
+                            deletedCount: deletedNames.length,
+                        },
+                    };
+                } catch {
+                    // Graceful fallback if talking to an older v1.0/v1.1 server plugin without `/bundle-delta`
+                    this.deltaSupported = false;
+                }
+            }
+
+            const data = await this._pluginPost('/bundle', { scope, scopeId });
+            const files = data.files || {};
+            const versions = data.versions || {};
+            this._scopeFileCache.set(cacheKey, {
+                files: { ...files },
+                versions: { ...versions },
+            });
+            return {
+                filesMap: { ...files },
+                mode: 'disk',
+                deltaStats: {
+                    unchanged: false,
+                    changedCount: Object.keys(files).length,
+                    deletedCount: 0,
+                },
+            };
+        }
+
         const bag = this._ensureBag(scope, scopeId);
-        return { filesMap: { ...bag.files }, mode: 'browser' };
+        return {
+            filesMap: { ...bag.files },
+            mode: 'browser',
+            deltaStats: { unchanged: true, changedCount: 0, deletedCount: 0 },
+        };
     }
 
-    /** Write / update multiple `.md` files and delete removed ones atomically. */
+    /** Write / update multiple `.md` files and delete removed ones atomically (with write-through cache update). */
     async applyFileChanges(scope, scopeId, { changedFiles = [], deletedFiles = [] }) {
         if (!scopeId) return;
+        const cacheKey = `${scope}:${scopeId}`;
+        const normalizedChanged = changedFiles
+            .map(f => ({ fileName: sanitizeFileName(f.fileName), content: String(f.content ?? '') }))
+            .filter(f => f.fileName);
+        const normalizedDeleted = deletedFiles.map(sanitizeFileName).filter(Boolean);
+
         if (await this.probePlugin()) {
-            await this._pluginPost('/batch-write', {
+            const resp = await this._pluginPost('/batch-write', {
                 scope,
                 scopeId,
-                changedFiles: changedFiles
-                    .map(f => ({ fileName: sanitizeFileName(f.fileName), content: String(f.content ?? '') }))
-                    .filter(f => f.fileName),
-                deletedFiles: deletedFiles.map(sanitizeFileName).filter(Boolean),
+                changedFiles: normalizedChanged,
+                deletedFiles: normalizedDeleted,
             });
+            const cached = this._scopeFileCache.get(cacheKey);
+            if (cached) {
+                for (const f of normalizedChanged) {
+                    cached.files[f.fileName] = f.content;
+                    if (resp?.versions?.[f.fileName]) {
+                        cached.versions[f.fileName] = resp.versions[f.fileName];
+                    } else {
+                        delete cached.versions[f.fileName]; // force refresh on next delta if version missing
+                    }
+                }
+                for (const del of normalizedDeleted) {
+                    delete cached.files[del];
+                    delete cached.versions[del];
+                }
+            }
             return;
         }
         const bag = this._ensureBag(scope, scopeId);
-        for (const f of changedFiles) {
-            const clean = sanitizeFileName(f.fileName);
-            if (clean) bag.files[clean] = String(f.content ?? '');
+        for (const f of normalizedChanged) {
+            bag.files[f.fileName] = f.content;
         }
-        for (const del of deletedFiles) {
-            const clean = sanitizeFileName(del);
-            if (clean) delete bag.files[clean];
+        for (const del of normalizedDeleted) {
+            delete bag.files[del];
         }
         this.saveBrowserBag(scope);
     }

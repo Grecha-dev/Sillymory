@@ -110,23 +110,74 @@ export async function init(router, options = {}) {
         });
     });
 
-    /** Return all `.md` files in a scope in one fast round-trip. */
+    /** Return all `.md` files in a scope in one fast round-trip (including `versions` map). */
     router.post('/bundle', (req, res) => {
         const dir = resolveScopeDir(rootDir, req.body?.scope, req.body?.scopeId);
         if (!dir) return bad(res, 'Invalid scope or scopeId');
 
         const files = {};
+        const versions = {};
         if (fs.existsSync(dir)) {
             for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
                 if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.md')) continue;
                 try {
-                    files[entry.name] = fs.readFileSync(path.join(dir, entry.name), 'utf8');
+                    const full = path.join(dir, entry.name);
+                    const st = fs.statSync(full);
+                    versions[entry.name] = `${Math.trunc(st.mtimeMs)}:${st.size}`;
+                    files[entry.name] = fs.readFileSync(full, 'utf8');
                 } catch {
                     /* skip unreadable file */
                 }
             }
         }
-        return res.json({ ok: true, scopeDir: dir, files });
+        return res.json({ ok: true, scopeDir: dir, files, versions });
+    });
+
+    /**
+     * Incremental delta sync for large vaults (500–5,000+ `.md` files):
+     * Inspects `fs.statSync` metadata ONLY without reading unchanged file bodies!
+     * Returns ONLY added/modified file contents (`changed`) and removed names (`deleted`).
+     */
+    router.post('/bundle-delta', (req, res) => {
+        const dir = resolveScopeDir(rootDir, req.body?.scope, req.body?.scopeId);
+        if (!dir) return bad(res, 'Invalid scope or scopeId');
+
+        const known = (req.body?.knownVersions && typeof req.body.knownVersions === 'object')
+            ? req.body.knownVersions
+            : {};
+
+        const changed = {};
+        const versions = {};
+        const seenOnDisk = new Set();
+
+        if (fs.existsSync(dir)) {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.md')) continue;
+                try {
+                    const full = path.join(dir, entry.name);
+                    const st = fs.statSync(full);
+                    const ver = `${Math.trunc(st.mtimeMs)}:${st.size}`;
+                    seenOnDisk.add(entry.name);
+                    versions[entry.name] = ver;
+                    if (known[entry.name] !== ver) {
+                        changed[entry.name] = fs.readFileSync(full, 'utf8');
+                    }
+                } catch {
+                    /* skip unreadable file */
+                }
+            }
+        }
+
+        const deleted = Object.keys(known).filter(name => !seenOnDisk.has(name));
+        const unchanged = Object.keys(changed).length === 0 && deleted.length === 0;
+        return res.json({
+            ok: true,
+            scopeDir: dir,
+            unchanged,
+            changed,
+            deleted,
+            versions,
+        });
     });
 
     /** Atomically apply batch writes & deletions of `.md` files. */
@@ -146,6 +197,7 @@ export async function init(router, options = {}) {
         }
 
         const written = [];
+        const versions = {};
         for (const item of changed) {
             const name = sanitizeMdName(item?.fileName);
             if (!name) return bad(res, `Invalid markdown filename: ${item?.fileName}`);
@@ -153,7 +205,12 @@ export async function init(router, options = {}) {
             if (Buffer.byteLength(content, 'utf8') > MAX_FILE_BYTES) {
                 return bad(res, `File ${name} exceeds ${MAX_FILE_BYTES} bytes`);
             }
-            atomicWriteUtf8(path.join(dir, name), content);
+            const target = path.join(dir, name);
+            atomicWriteUtf8(target, content);
+            try {
+                const st = fs.statSync(target);
+                versions[name] = `${Math.trunc(st.mtimeMs)}:${st.size}`;
+            } catch { /* ignore */ }
             written.push(name);
         }
 
@@ -168,7 +225,7 @@ export async function init(router, options = {}) {
             }
         }
 
-        return res.json({ ok: true, written, removed });
+        return res.json({ ok: true, written, removed, versions });
     });
 
     /** Read sidecar state (`vectors.json`, `journal.json`, `guard.json`). */

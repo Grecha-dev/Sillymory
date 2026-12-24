@@ -19,6 +19,7 @@ import {
 } from '../src/apiClients.js';
 import {
     buildMemoryCorpus,
+    IncrementalCorpusIndex,
     retrieveMemoriesForTurn,
     scoreHookMatch,
 } from '../src/retrievalEngine.js';
@@ -758,4 +759,112 @@ test('8. Zero-Loss Context Auto-Hide: Safety Harvest before native /hide, abort 
     assert.equal(rolled.restored, true);
     assert.equal(chatOk.some(m => m.is_system), false);
     assert.equal(rolled.hideState.batches.length, 0);
+});
+
+test('9. Large-Vault Incremental Corpus Cache (1,200 files) & Server Plugin /bundle-delta zero-payload sync + external Obsidian edits', async () => {
+    // 9a. 1,200-file IncrementalCorpusIndex: initial build parses 1,200 -> 2nd turn reparses 0 (O(1) hit) -> 1-file edit reparses ONLY 1!
+    const index = new IncrementalCorpusIndex();
+    const largeVault = Array.from({ length: 1200 }, (_, i) => ({
+        scope: 'chat',
+        fileName: `lore_${String(i).padStart(4, '0')}.md`,
+        content: `---\ntitle: "Заметка #${i}"\nhooks: [Персонаж_${i}]\n---\n\n# Заметка #${i}\n\n<!-- sm:block id=b_${i} -->\nДолгосрочный факт номер ${i} о приключениях в северных землях.\n`,
+    }));
+
+    const firstSync = index.sync(largeVault);
+    assert.equal(firstSync.blocks.length, 1200);
+    assert.equal(firstSync.cacheStats.reparsedFiles, 1200);
+    assert.equal(firstSync.cacheStats.unchangedHit, false);
+
+    // Second turn with 0 changes -> instant O(1) hit, 0 files reparsed!
+    const t0 = performance.now();
+    const secondSync = index.sync(largeVault);
+    const dtMs = performance.now() - t0;
+    assert.equal(secondSync.cacheStats.unchangedHit, true);
+    assert.equal(secondSync.cacheStats.reparsedFiles, 0);
+    assert.equal(secondSync.cacheStats.reusedFiles, 1200);
+    assert.ok(dtMs < 50, `Expected O(1) sync on 1,200 files in <50ms, took ${dtMs.toFixed(2)}ms`);
+
+    // Modify ONLY file #42 and delete file #1199 -> reparses ONLY 1 file, reuses 1,198!
+    const updatedVault = largeVault.slice(0, 1199).map((entry, idx) => (
+        idx === 42
+            ? { ...entry, content: entry.content + '\n<!-- sm:block id=b_extra42 -->\nАлиса нашла древний рунный клинок в кургане.\n' }
+            : entry
+    ));
+    const thirdSync = index.sync(updatedVault);
+    assert.equal(thirdSync.cacheStats.unchangedHit, false);
+    assert.equal(thirdSync.cacheStats.reparsedFiles, 1);
+    assert.equal(thirdSync.cacheStats.reusedFiles, 1198);
+    assert.equal(thirdSync.cacheStats.removedFiles, 1);
+    assert.equal(thirdSync.blocks.length, 1200); // 1199 files, with file #42 now having 2 blocks
+
+    // Precompiled Russian inflection hook on file #42 still works cleanly via retrieveMemoriesForTurn + corpusIndex
+    const hookTurn = await retrieveMemoriesForTurn({
+        messages: [{ name: 'Игрок', text: 'Я спрашиваю Персонаж_42 про курган.' }],
+        rawFiles: updatedVault,
+        corpusIndex: index,
+        config: { enableEmbeddings: false, enableDecisionGate: false },
+    });
+    assert.equal(hookTurn.trace.corpusCache.unchangedHit, true);
+    assert.ok(hookTurn.injectedBlocks.some(b => b.fileName === 'lore_0042.md'));
+
+    // 9b. Server plugin `/bundle-delta` transfers 0 file bodies when unchanged, and catches external Obsidian disk edits!
+    const tmpVault = fs.mkdtempSync(path.join(os.tmpdir(), 'sillymory-delta-'));
+    try {
+        const routes = new Map();
+        const router = {
+            get: (p, h) => routes.set(`GET ${p}`, h),
+            post: (p, h) => routes.set(`POST ${p}`, h),
+        };
+        const routeHits = { '/bundle': 0, '/bundle-delta': 0 };
+        await initServerPlugin(router, { storageRoot: tmpVault });
+
+        const store = new HybridMemoryStore({
+            fetchImpl: async (url, init) => {
+                const method = (init?.method || 'GET').toUpperCase();
+                const sub = String(url).replace(/^\/api\/plugins\/sillymory/, '');
+                if (routeHits[sub] !== undefined) routeHits[sub] += 1;
+                const handler = routes.get(`${method} ${sub}`);
+                let code = 200;
+                let out = null;
+                const req = { body: init?.body ? JSON.parse(init.body) : {} };
+                const res = {
+                    status(c) { code = c; return this; },
+                    json(p) { out = p; return this; },
+                };
+                await handler(req, res);
+                return new Response(JSON.stringify(out), { status: code });
+            },
+        });
+
+        await store.applyFileChanges('chat', 'big_campaign', {
+            changedFiles: [
+                { fileName: 'a.md', content: '# A\n\nFact A' },
+                { fileName: 'b.md', content: '# B\n\nFact B' },
+            ],
+        });
+
+        // First load populates cache via `/bundle`
+        const load1 = await store.loadAllFiles('chat', 'big_campaign');
+        assert.equal(routeHits['/bundle'], 1);
+        assert.equal(Object.keys(load1.filesMap).length, 2);
+
+        // Second load with 0 disk edits uses `/bundle-delta` and reports `unchanged: true` (0 bodies transferred!)
+        const load2 = await store.loadAllFiles('chat', 'big_campaign');
+        assert.equal(routeHits['/bundle'], 1);
+        assert.equal(routeHits['/bundle-delta'], 1);
+        assert.equal(load2.deltaStats.unchanged, true);
+        assert.equal(load2.deltaStats.changedCount, 0);
+
+        // Simulate user editing `b.md` externally in Obsidian on disk!
+        const bDiskPath = path.join(tmpVault, 'chats', 'big_campaign', 'b.md');
+        fs.writeFileSync(bDiskPath, '# B\n\nFact B edited directly in Obsidian with longer text!', 'utf8');
+
+        const load3 = await store.loadAllFiles('chat', 'big_campaign');
+        assert.equal(routeHits['/bundle-delta'], 2);
+        assert.equal(load3.deltaStats.unchanged, false);
+        assert.equal(load3.deltaStats.changedCount, 1); // ONLY `b.md` transferred!
+        assert.match(load3.filesMap['b.md'], /edited directly in Obsidian/);
+    } finally {
+        fs.rmSync(tmpVault, { recursive: true, force: true });
+    }
 });
