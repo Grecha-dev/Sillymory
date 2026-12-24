@@ -33,7 +33,10 @@ export const DEFAULT_RETRIEVAL_CONFIG = Object.freeze({
     enableEmbeddings: true,
     enableDecisionGate: true,
     followWikiLinks: true,        // Expand 1-hop [[wiki-links]] into candidate pool
+    injectSceneAnchor: true,      // Auto-inject compact _story_state.md anchor when messages have been hidden
 });
+
+export const STORY_STATE_FILE = '_story_state.md';
 
 /**
  * Build a searchable index of active blocks across loaded scopes (`chat`, `character`).
@@ -60,6 +63,7 @@ export const DEFAULT_RETRIEVAL_CONFIG = Object.freeze({
 export function buildMemoryCorpus(rawFiles = []) {
     const documents = [];
     const blocks = [];
+    const anchors = [];
     const byStem = new Map();
 
     for (const entry of rawFiles) {
@@ -72,6 +76,12 @@ export function buildMemoryCorpus(rawFiles = []) {
 
         const stem = toWikiStem(doc.fileName).toLowerCase();
         if (!byStem.has(stem)) byStem.set(stem, []);
+
+        // Compact scene-continuity anchor (`_story_state.md` / `kind: anchor`) is handled separately from normal recall
+        if (doc.meta.kind === 'anchor' || doc.fileName.toLowerCase() === STORY_STATE_FILE) {
+            anchors.push({ scope, doc });
+            continue;
+        }
 
         // Navigation-only index files aren't injected directly; their links route to child files
         if (doc.meta.kind === 'index') {
@@ -106,7 +116,7 @@ export function buildMemoryCorpus(rawFiles = []) {
         }
     }
 
-    return { documents, blocks, byStem };
+    return { documents, blocks, anchors, byStem };
 }
 
 function dedupeStrings(list) {
@@ -256,6 +266,7 @@ export async function retrieveMemoriesForTurn({
     messages = [],
     rawFiles = [],
     turnNumber = 1,
+    hasHiddenHistory = false,
     cooldownMap = {},
     vectorCache = { modelSignature: '', vectors: {} },
     config = {},
@@ -283,6 +294,12 @@ export async function retrieveMemoriesForTurn({
 
     const corpus = buildMemoryCorpus(rawFiles);
     trace.totalBlocks = corpus.blocks.length;
+    trace.anchorActive = false;
+
+    const anchorText = (cfg.injectSceneAnchor !== false && (hasHiddenHistory || cfg.alwaysInjectAnchor))
+        ? extractAnchorPromptText(corpus.anchors)
+        : '';
+    if (anchorText) trace.anchorActive = true;
 
     const windowMsgs = messages
         .filter(m => m && typeof m.text === 'string' && m.text.trim())
@@ -294,7 +311,8 @@ export async function retrieveMemoriesForTurn({
 
     if (!sceneText || corpus.blocks.length === 0) {
         trace.latencyMs = Date.now() - startedAt;
-        return { injectedBlocks: [], promptText: '', vectorCache, cooldownMap, trace };
+        const onlyAnchor = formatInjectedMemoriesPrompt([], undefined, anchorText);
+        return { injectedBlocks: [], anchorText, promptText: onlyAnchor, vectorCache, cooldownMap, trace };
     }
 
     const candidateMap = new Map(); // uid -> candidate record
@@ -532,10 +550,11 @@ export async function retrieveMemoriesForTurn({
     trace.injected = injectedBlocks.map(b => ({ uid: b.uid, score: b.score, reason: b.reason }));
     trace.latencyMs = Date.now() - startedAt;
 
-    const promptText = formatInjectedMemoriesPrompt(injectedBlocks);
+    const promptText = formatInjectedMemoriesPrompt(injectedBlocks, undefined, anchorText);
 
     return {
         injectedBlocks,
+        anchorText,
         promptText,
         vectorCache,
         cooldownMap: nextCooldownMap,
@@ -571,26 +590,45 @@ function upsertCandidate(map, block, patch) {
     map.set(block.uid, existing);
 }
 
+function extractAnchorPromptText(anchors = []) {
+    if (!Array.isArray(anchors) || anchors.length === 0) return '';
+    // Prefer chat-scoped anchor over character-scoped anchor
+    const chosen = anchors.find(a => a.scope === 'chat') || anchors[0];
+    const lines = (chosen?.doc?.blocks || []).map(b => b.text.trim()).filter(Boolean);
+    return lines.join('\n').slice(0, 1200);
+}
+
 /**
- * Format winning blocks into a compact, zero-noise context note for the main RP model.
- * Notice: NO permanent index, NO tool instructions, NO meta tags for the RP model to emit!
+ * Format winning blocks (plus optional compact scene-continuity anchor when older messages were hidden)
+ * into a clean, zero-noise context note for the main RP model.
  */
-export function formatInjectedMemoriesPrompt(injectedBlocks = [], header = '[Recalled Long-Term Memories — relevant to the current scene]') {
-    if (!Array.isArray(injectedBlocks) || injectedBlocks.length === 0) return '';
-
-    const byDoc = new Map();
-    for (const item of injectedBlocks) {
-        const key = `${item.scope}:${item.fileName}`;
-        if (!byDoc.has(key)) {
-            byDoc.set(key, { title: item.docTitle || item.fileName, items: [] });
-        }
-        byDoc.get(key).items.push(item.text.trim());
-    }
-
+export function formatInjectedMemoriesPrompt(
+    injectedBlocks = [],
+    header = '[Recalled Long-Term Memories — relevant to the current scene]',
+    anchorText = '',
+) {
     const sections = [];
-    for (const group of byDoc.values()) {
-        sections.push(`### ${group.title}\n${group.items.map(t => `- ${t.replace(/\n+/g, '\n  ')}`).join('\n')}`);
+
+    if (anchorText) {
+        sections.push(`[Current Story & Scene Continuity Anchor]\n${anchorText.trim()}`);
     }
 
-    return `${header}\n${sections.join('\n\n')}`;
+    if (Array.isArray(injectedBlocks) && injectedBlocks.length > 0) {
+        const byDoc = new Map();
+        for (const item of injectedBlocks) {
+            const key = `${item.scope}:${item.fileName}`;
+            if (!byDoc.has(key)) {
+                byDoc.set(key, { title: item.docTitle || item.fileName, items: [] });
+            }
+            byDoc.get(key).items.push(item.text.trim());
+        }
+
+        const docSections = [];
+        for (const group of byDoc.values()) {
+            docSections.push(`### ${group.title}\n${group.items.map(t => `- ${t.replace(/\n+/g, '\n  ')}`).join('\n')}`);
+        }
+        sections.push(`${header}\n${docSections.join('\n\n')}`);
+    }
+
+    return sections.join('\n\n');
 }

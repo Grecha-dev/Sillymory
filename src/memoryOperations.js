@@ -48,10 +48,13 @@ export const VALID_ACTIONS = Object.freeze([
     'SKIP',
 ]);
 
+export const STORY_STATE_FILE = '_story_state.md';
+
 export const DEFAULT_ORGANIZER_CONFIG = Object.freeze({
     checkEveryMessages: 4,         // Check write/reorg gate every N messages
-    writeGateThreshold: 0.62,      // Decision-2 probability threshold to write new facts
+    writeGateThreshold: 0.60,      // Decision-2 probability threshold across importance radar detectors
     reorgGateThreshold: 0.65,      // Decision-2 probability threshold to reorganize files
+    duplicateGateThreshold: 0.78,  // If q_already_known >= this AND no contradiction/scene shift, skip redundant write
     minBlocksForSplit: 6,          // Never SPLIT a file with fewer than N blocks
     maxUndoEntries: 25,            // Keep up to 25 undo snapshots per scope
     reorgLockTurns: 10,            // Cooldown turns before a split/merged file family can undergo inverse op
@@ -250,16 +253,17 @@ function applyCreate(op, workingFiles, capturePreImage, applied) {
 
     capturePreImage(fileName);
     const usedIds = new Set();
+    const isAnchorFile = fileName.toLowerCase() === STORY_STATE_FILE || op.kind === 'anchor';
     const doc = {
         fileName,
-        title: String(op.title || fileName.replace(/\.md$/i, '').replace(/[_-]+/g, ' ')).trim(),
+        title: String(op.title || (isAnchorFile ? 'Текущее состояние сцены' : fileName.replace(/\.md$/i, '').replace(/[_-]+/g, ' '))).trim(),
         meta: {
             hooks: normalizeStringList(op.hooks || []),
             links: normalizeStringList(op.links || []).map(toWikiStem),
             archived: false,
-            kind: 'memory',
+            kind: isAnchorFile ? 'anchor' : 'memory',
         },
-        blocks: rawBlocks.map((b, idx) => ({
+        blocks: (isAnchorFile ? rawBlocks.slice(-1) : rawBlocks).map((b, idx) => ({
             id: makeBlockId(`${fileName}:${idx}:${b.text}`, usedIds),
             text: b.text,
             hooks: normalizeStringList(b.hooks || []),
@@ -308,9 +312,29 @@ function applyUpdate(op, workingFiles, capturePreImage, applied) {
         }
     }
 
-    // 2. Append new blocks (deduplicating identical text hashes)
+    const isAnchorFile = fileName.toLowerCase() === STORY_STATE_FILE || doc.meta.kind === 'anchor';
+    if (isAnchorFile) {
+        doc.meta.kind = 'anchor';
+        const incomingAnchor = normalizeIncomingBlocks(op.blocks || op.appendBlocks || op.content);
+        if (incomingAnchor.length > 0) {
+            const latestText = incomingAnchor[incomingAnchor.length - 1].text;
+            const prevText = doc.blocks[0]?.text || '';
+            if (contentHash(latestText) !== contentHash(prevText)) {
+                doc.blocks = [{
+                    id: doc.blocks[0]?.id || makeBlockId(`${fileName}:0:${latestText}`, new Set()),
+                    text: latestText,
+                    hooks: [],
+                    links: [],
+                    hash: contentHash(latestText),
+                }];
+                touched += 1;
+            }
+        }
+    }
+
+    // 2. Append new blocks (deduplicating identical text hashes) — skipped for single-block scene anchor
     const existingHashes = new Set(doc.blocks.map(b => contentHash(b.text)));
-    const incoming = normalizeIncomingBlocks(op.blocks || op.appendBlocks || op.content);
+    const incoming = isAnchorFile ? [] : normalizeIncomingBlocks(op.blocks || op.appendBlocks || op.content);
     for (const item of incoming) {
         const h = contentHash(item.text);
         if (existingHashes.has(h)) continue;
@@ -790,16 +814,39 @@ function normalizeIncomingBlocks(raw) {
 // ============================================================================
 
 /**
- * Stage A: Ask Gemini Decision-2 (in 1 fast, $0-output prefill pass) whether recent RP dialogue
- * warrants recording new memories and/or reorganizing bloated/overlapping files (`SPLIT` / `MERGE`).
+ * Upsert or create `_story_state.md` (`kind: anchor`) directly from a plain state summary object/string.
+ */
+export function buildStoryStateOperation(stateSummaryText) {
+    const clean = String(stateSummaryText ?? '').trim();
+    if (!clean) return null;
+    return {
+        action: 'CREATE',
+        file: STORY_STATE_FILE,
+        title: 'Текущее состояние сцены',
+        kind: 'anchor',
+        hooks: [],
+        blocks: [{ text: clean }],
+    };
+}
+
+/**
+ * Stage A: 5-Detector Gemini Decision-2 Importance Radar (single parallel prefill pass, `0` output tokens).
+ * Evaluates recent dialogue against:
+ *   1. `q_plot_event`   — plot twist, quest/goal progress, promise, agreement, consequence
+ *   2. `q_char_reveal`  — character secret, backstory, trauma, phobia, core preference, lore
+ *   3. `q_state_shift`  — relationship shift, contradiction/update of an existing fact, injury, item gained/lost, location move
+ *   4. `q_scene_ended`  — completed scene, timeskip, sleep/morning transition, departure to a new place
+ *   5. `q_already_known`— guard against re-recording facts already present in the static card or active recalled memories
+ *   + optional `should_reorganize` when files grow past `minBlocksForSplit` or overlap.
  *
- * Stage B: ONLY if Decision-2 triggers (or `forceRun === true`), invoke the Archivist LLM
- * to emit a structured JSON plan (`CREATE`, `UPDATE`, `SPLIT`, `MERGE`, `MOVE`, `LINK`, `ARCHIVE`, `SKIP`),
- * then apply it deterministically with block-ID conservation and Undo snapshot recording!
+ * Stage B: ONLY if the radar triggers (or `forceRun` / `updateSceneAnchor`), invoke the Archivist LLM
+ * to emit a structured JSON plan (`CREATE`, `UPDATE`, `SPLIT`, `MERGE`, `MOVE`, `LINK`, `ARCHIVE`, `SKIP`)
+ * plus optional `storyState` continuity anchor (`_story_state.md`).
  */
 export async function runMemoryCurator({
     recentMessages = [],
     knownCardInfo = '',
+    activeInjectedMemories = [],
     filesMap = {},
     turnNumber = 1,
     guardState = {},
@@ -808,6 +855,7 @@ export async function runMemoryCurator({
     archivistSlot = {},
     transport = {},
     forceRun = false,
+    updateSceneAnchor = false,
 }) {
     const cfg = { ...DEFAULT_ORGANIZER_CONFIG, ...config };
     const excerpt = recentMessages
@@ -826,36 +874,81 @@ export async function runMemoryCurator({
             .join('\n')
         : '(no memory files yet)';
 
+    const activeMemorySnippet = Array.isArray(activeInjectedMemories) && activeInjectedMemories.length > 0
+        ? activeInjectedMemories.map(b => `- [${b.fileName}#${b.id}]: ${String(b.text || '').trim()}`).join('\n')
+        : '(none recalled in this scene)';
+
+    const currentAnchorDoc = parsedDocs.find(d => d.meta.kind === 'anchor' || d.fileName.toLowerCase() === STORY_STATE_FILE);
+    const currentAnchorText = currentAnchorDoc?.blocks?.[0]?.text || '';
+
     const splitCandidates = parsedDocs.filter(
-        d => !d.meta.archived && d.meta.kind !== 'index' && d.blocks.length >= cfg.minBlocksForSplit,
+        d => !d.meta.archived && d.meta.kind !== 'index' && d.meta.kind !== 'anchor' && d.blocks.length >= cfg.minBlocksForSplit,
     );
 
-    let shouldWrite = forceRun;
+    let shouldWrite = forceRun || updateSceneAnchor;
     let shouldReorg = forceRun && splitCandidates.length > 0;
+    let sceneBoundaryDetected = false;
+    let triggeredCategories = [];
     let gateReport = null;
 
     if (!forceRun && decisionSlot?.enabled !== false) {
         const questions = [
             {
-                name: 'should_record',
+                name: 'q_plot_event',
                 type: 'yesno',
-                instructions: 'Did the recent roleplay messages introduce any durable new event, character trauma/secret, relationship shift, promise, item acquisition/loss, injury, location change, or world lore that is NOT trivial banter and should be saved to long-term memory?',
-                trueDescription: 'A lasting plot event, character revelation, relationship milestone, promise, item/state change, or new lore occurred.',
-                falseDescription: 'Only casual dialogue, atmospheric description, or facts already established.',
+                instructions: 'Did a meaningful plot event, decision, promise, oath, quest milestone, conflict, or lasting consequence occur in the recent roleplay messages?',
+                trueDescription: 'A concrete event, agreement, conflict, discovery, or consequence happened that future scenes must remember.',
+                falseDescription: 'Only momentary action choreography, small talk, or filler.',
+            },
+            {
+                name: 'q_char_reveal',
+                type: 'yesno',
+                instructions: 'Did a character reveal a durable personal fact, backstory detail, childhood trauma, fear, secret, habit, motivation, or world-building lore NOT already stated in KNOWN CARD / ACTIVE MEMORIES?',
+                trueDescription: 'A new durable trait, secret, trauma, preference, or world lore was revealed.',
+                falseDescription: 'No new character backstory/lore, or only repeating already known card facts.',
+            },
+            {
+                name: 'q_state_shift',
+                type: 'yesno',
+                instructions: 'Did relationships, trust/affection, physical condition/injuries, important items/inventory, or an previously recorded memory fact CHANGE or get contradicted/updated?',
+                trueDescription: 'Trust/relationship shifted, an item was gained/broken/lost, someone was hurt/healed, or an old fact changed.',
+                falseDescription: 'Relationships, items, health, and prior facts remain unchanged.',
+            },
+            {
+                name: 'q_scene_ended',
+                type: 'yesno',
+                instructions: 'Did the current scene conclude, transition to a new location, or experience a time skip (e.g., going to sleep, next morning, leaving the area, finishing an encounter)?',
+                trueDescription: 'A scene boundary, location change, or time skip occurred.',
+                falseDescription: 'The exact same conversation/moment is still ongoing in the same spot.',
+            },
+            {
+                name: 'q_already_known',
+                type: 'yesno',
+                instructions: 'Are ALL noteworthy details in the recent excerpt ALREADY explicitly documented in KNOWN CARD INFO or ACTIVE SCENE MEMORIES without any new twist or state change?',
+                trueDescription: 'Everything of note is purely a repetition of facts already in KNOWN CARD INFO or ACTIVE SCENE MEMORIES.',
+                falseDescription: 'There is genuinely new information, a state change, or nothing noteworthy at all.',
             },
         ];
 
-        if (parsedDocs.filter(d => !d.meta.archived).length >= 2 || splitCandidates.length > 0) {
+        if (parsedDocs.filter(d => !d.meta.archived && d.meta.kind === 'memory').length >= 2 || splitCandidates.length > 0) {
             questions.push({
                 name: 'should_reorganize',
                 type: 'yesno',
-                instructions: `Looking at the current memory file inventory (files with >= ${cfg.minBlocksForSplit} blocks are eligible for SPLIT into sub-topics; closely overlapping small files can be MERGEd or LINKed), does the memory library need structural organization right now?`,
-                trueDescription: 'A file has grown large enough with mixed topics to SPLIT, or duplicate topic files should be MERGEd/LINKed.',
+                instructions: `Looking at the memory file inventory (files with >= ${cfg.minBlocksForSplit} blocks should be SPLIT into sub-topics; overlapping small files can be MERGEd or LINKed), does the memory library need structural organization right now?`,
+                trueDescription: 'A file has >= minBlocksForSplit mixed blocks ready to SPLIT, or duplicate topic files should be MERGEd/LINKed.',
                 falseDescription: 'Current file structure is clean and compact.',
             });
         }
 
-        const gateInput = `EXISTING MEMORY FILES:\n${fileOverview}\n\nRECENT ROLEPLAY EXCERPT:\n${excerpt}`;
+        const cardSnippet = String(knownCardInfo || '').slice(0, 1400) || '(none)';
+        const gateInput = [
+            `KNOWN CARD INFO:\n${cardSnippet}`,
+            `ACTIVE SCENE MEMORIES:\n${activeMemorySnippet}`,
+            currentAnchorText ? `CURRENT SCENE ANCHOR:\n${currentAnchorText}` : '',
+            `EXISTING MEMORY FILES:\n${fileOverview}`,
+            `RECENT ROLEPLAY EXCERPT:\n${excerpt}`,
+        ].filter(Boolean).join('\n\n');
+
         const decisionRes = await evaluateDecisions({
             input: gateInput,
             questions,
@@ -863,17 +956,53 @@ export async function runMemoryCurator({
             transport,
         });
 
-        const recProb = decisionRes.answers.should_record?.probability ?? 0;
-        const reorgProb = decisionRes.answers.should_reorganize?.probability ?? 0;
-        shouldWrite = recProb >= cfg.writeGateThreshold;
+        const ans = decisionRes.answers || {};
+        // Backward-compat if a custom mock/test only answers `should_record`
+        const legacyProb = ans.should_record?.probability ?? 0;
+        const plotProb = ans.q_plot_event?.probability ?? legacyProb;
+        const revealProb = ans.q_char_reveal?.probability ?? 0;
+        const shiftProb = ans.q_state_shift?.probability ?? 0;
+        const sceneProb = ans.q_scene_ended?.probability ?? 0;
+        const knownProb = ans.q_already_known?.probability ?? 0;
+        const reorgProb = ans.should_reorganize?.probability ?? 0;
+
+        if (plotProb >= cfg.writeGateThreshold) triggeredCategories.push('plot_event');
+        if (revealProb >= cfg.writeGateThreshold) triggeredCategories.push('character_reveal');
+        if (shiftProb >= cfg.writeGateThreshold) triggeredCategories.push('state_or_relationship_shift');
+        if (sceneProb >= cfg.writeGateThreshold) {
+            triggeredCategories.push('scene_transition');
+            sceneBoundaryDetected = true;
+        }
+
+        const maxSignalProb = Math.max(plotProb, revealProb, shiftProb, sceneProb, legacyProb);
+        const isPureDuplicate = knownProb >= cfg.duplicateGateThreshold
+            && shiftProb < cfg.writeGateThreshold
+            && sceneProb < cfg.writeGateThreshold;
+
+        shouldWrite = updateSceneAnchor || (maxSignalProb >= cfg.writeGateThreshold && !isPureDuplicate);
         shouldReorg = reorgProb >= cfg.reorgGateThreshold;
-        gateReport = { recordProbability: recProb, reorganizeProbability: reorgProb };
+
+        gateReport = {
+            recordProbability: Number(maxSignalProb.toFixed(4)),
+            reorganizeProbability: Number(reorgProb.toFixed(4)),
+            detectors: {
+                plotEvent: Number(plotProb.toFixed(4)),
+                charReveal: Number(revealProb.toFixed(4)),
+                stateShift: Number(shiftProb.toFixed(4)),
+                sceneEnded: Number(sceneProb.toFixed(4)),
+                alreadyKnown: Number(knownProb.toFixed(4)),
+            },
+            triggeredCategories,
+            sceneBoundaryDetected,
+            suppressedAsDuplicate: isPureDuplicate && maxSignalProb >= cfg.writeGateThreshold,
+        };
 
         if (!shouldWrite && !shouldReorg) {
             return {
                 skipped: true,
-                reason: 'decision-gate-skip',
+                reason: gateReport.suppressedAsDuplicate ? 'decision-duplicate-skip' : 'decision-gate-skip',
                 gateReport,
+                sceneBoundaryDetected: false,
                 filesMap,
                 guardState,
             };
@@ -882,7 +1011,7 @@ export async function runMemoryCurator({
 
     // Build detailed view of files with numbered + ID'd blocks for the Archivist planner
     const detailedCatalog = parsedDocs
-        .filter(d => !d.meta.archived)
+        .filter(d => !d.meta.archived && d.meta.kind !== 'anchor')
         .map(d => {
             const blockLines = d.blocks
                 .map((b, i) => `  [${i + 1} | id=${b.id}] (hooks: ${b.hooks.join(', ') || 'none'}): ${b.text.replace(/\n+/g, ' / ')}`)
@@ -891,12 +1020,15 @@ export async function runMemoryCurator({
         })
         .join('\n\n');
 
+    const needAnchorRefresh = Boolean(updateSceneAnchor || sceneBoundaryDetected || currentAnchorDoc);
+
     const archivistSystem = `You are Sillymory's Memory Archivist for long-form roleplay.
-You maintain a self-organizing Markdown knowledge graph (like Obsidian) by returning ONLY a valid JSON object: {"operations": [ ... ]}.
+You maintain a self-organizing Markdown knowledge graph (like Obsidian) by returning ONLY a valid JSON object:
+{"operations": [ ... ]${needAnchorRefresh ? ', "storyState": "..."' : ''}}.
 
 ALLOWED OPERATIONS:
 1. CREATE: {"action": "CREATE", "file": "topic_name.md", "title": "Human Title", "hooks": ["Name", "Keyword"], "links": ["other_topic"], "blocks": [{"text": "Distilled durable fact in the RP's language (1-3 concise sentences).", "hooks": ["specific trigger"]}]}
-2. UPDATE: {"action": "UPDATE", "file": "existing.md", "hooks": ["optional new hook"], "blocks": [{"text": "New distilled fact to append", "hooks": ["trigger"]}], "replaceBlocks": [{"id": "b_xxxx", "text": "Updated fact superseding old state"}]}
+2. UPDATE: {"action": "UPDATE", "file": "existing.md", "hooks": ["optional new hook"], "blocks": [{"text": "New distilled fact to append", "hooks": ["trigger"]}], "replaceBlocks": [{"id": "b_xxxx", "text": "Updated fact superseding old/contradicted state"}]}
 3. SPLIT (when a file has >= ${cfg.minBlocksForSplit} blocks covering distinct subtopics — DO NOT rewrite block text, distribute ALL block IDs or 1-based numbers across 2+ new files; Sillymory will copy original text verbatim and turn source into a [[wiki-link]] navigation index!):
    {"action": "SPLIT", "source": "alice.md", "targets": [{"file": "alice_childhood.md", "title": "Alice — Childhood", "hooks": ["Алиса"], "blocks": [1, 3]}, {"file": "alice_fears.md", "title": "Alice — Fears", "hooks": ["Алиса", "озеро"], "blocks": [2, 4]}]}
    CRITICAL FOR SPLIT: Every single block ID/number from source MUST be included in exactly one target! Never omit any block!
@@ -908,24 +1040,31 @@ ALLOWED OPERATIONS:
 
 RULES:
 - Distill only lasting facts, traumas, promises, relationship shifts, inventory/state changes, and lore. Skip transient dialogue fluff.
+- When an old fact changes (e.g. broken item, healed injury, changed trust), use UPDATE with "replaceBlocks" on that block's ID so memory stays accurate instead of contradictory!
 - Do NOT duplicate static character card facts listed under ALREADY KNOWN.
-- Write new block texts in the same language as the roleplay dialogue so semantic retrieval & injection match naturally.
-- Include useful hooks (character names, unique items, places) on files/blocks, while keeping facts self-contained so semantic embeddings also catch keyword-less scenes.
-- Output strictly raw JSON: {"operations": [...]}.`;
+- Write all block texts (and storyState) in the SAME language as the roleplay dialogue so semantic retrieval & injection match naturally.
+- Include useful hooks (character names, unique items, places) on files/blocks, while keeping facts self-contained so semantic embeddings also catch keyword-less scenes.${needAnchorRefresh ? `
+- ALSO include top-level "storyState" (2-4 ultra-compact lines in the RP's language, max 450 chars): current location/time, who is present, active goal/situation right now, and the last completed arc milestone. This anchor keeps continuity intact when older chat messages are hidden!` : ''}
+- Output strictly raw JSON.`;
+
+    const radarHint = triggeredCategories.length > 0
+        ? `Decision-2 Importance Radar signals: [${triggeredCategories.join(', ')}].`
+        : 'Manual / forced harvest pass: extract all durable facts and current scene state from this excerpt.';
 
     const archivistPrompt = `ALREADY KNOWN STATIC CARD / PERSONA (do not re-record):
 ${knownCardInfo || '(none)'}
 
-CURRENT MEMORY LIBRARY:
+${currentAnchorText ? `PREVIOUS SCENE CONTINUITY ANCHOR (_story_state.md):\n${currentAnchorText}\n\n` : ''}CURRENT MEMORY LIBRARY:
 ${detailedCatalog || '(empty — create initial .md files as needed)'}
 
-RECENT ROLEPLAY EXCERPT:
+ROLEPLAY EXCERPT TO CURATE:
 """
 ${excerpt}
 """
 
-Tasks triggered: record_new_facts=${shouldWrite}, structural_reorg=${shouldReorg}.
-Return JSON {"operations": [...]}.`;
+${radarHint}
+Tasks triggered: record_new_facts=${shouldWrite}, structural_reorg=${shouldReorg}, refresh_scene_anchor=${needAnchorRefresh}.
+Return JSON {"operations": [...]${needAnchorRefresh ? ', "storyState": "..."' : ''}}.`;
 
     const llmOutput = await generateArchivistText({
         system: archivistSystem,
@@ -936,10 +1075,19 @@ Return JSON {"operations": [...]}.`;
 
     const parsedPlan = extractJsonObject(llmOutput);
     const ops = Array.isArray(parsedPlan?.operations)
-        ? parsedPlan.operations
+        ? [...parsedPlan.operations]
         : parsedPlan?.action
             ? [parsedPlan]
-            : [{ action: 'SKIP' }];
+            : [];
+
+    if (typeof parsedPlan?.storyState === 'string' && parsedPlan.storyState.trim()) {
+        const anchorOp = buildStoryStateOperation(parsedPlan.storyState.trim());
+        if (anchorOp) ops.push(anchorOp);
+    }
+
+    if (ops.length === 0) {
+        ops.push({ action: 'SKIP' });
+    }
 
     const execResult = applyMemoryOperations({
         operations: ops,
@@ -952,6 +1100,7 @@ Return JSON {"operations": [...]}.`;
     return {
         skipped: false,
         gateReport,
+        sceneBoundaryDetected,
         rawPlan: ops,
         ...execResult,
     };

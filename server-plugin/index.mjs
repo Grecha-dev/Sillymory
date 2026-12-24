@@ -182,6 +182,7 @@ export async function init(router, options = {}) {
             vectorCache: readJsonSafe(path.join(sidecar, 'vectors.json'), { modelSignature: '', vectors: {} }),
             journal: readJsonSafe(path.join(sidecar, 'journal.json'), []),
             guardState: readJsonSafe(path.join(sidecar, 'guard.json'), { lockMap: {}, recentLineages: [] }),
+            hideState: readJsonSafe(path.join(sidecar, 'hide.json'), { evacuatedUpTo: -1, batches: [] }),
         });
     });
 
@@ -201,6 +202,9 @@ export async function init(router, options = {}) {
         }
         if (req.body?.guardState !== undefined) {
             atomicWriteUtf8(path.join(sidecar, 'guard.json'), JSON.stringify(req.body.guardState, null, 2));
+        }
+        if (req.body?.hideState !== undefined) {
+            atomicWriteUtf8(path.join(sidecar, 'hide.json'), JSON.stringify(req.body.hideState, null, 2));
         }
 
         return res.json({ ok: true });

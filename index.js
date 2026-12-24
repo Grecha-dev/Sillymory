@@ -1,20 +1,28 @@
 /**
- * Sillymory — SillyTavern Extension Entry Point.
+ * Sillymory — SillyTavern Extension Entry Point (v1.1).
  *
  * Pre-generation pipeline (`sillymory_generateInterceptor`):
  *   - Runs BEFORE SillyTavern assembles the prompt — zero double-generation!
  *   - Loads active `.md` memories for the configured scope (`chat` / `character` / `both`).
- *   - Matches Unicode hooks + incremental cached embeddings (Top-K) + 1-hop `[[wiki-links]]`.
+ *   - Matches Unicode/Cyrillic inflection hooks + incremental cached embeddings (Top-K) + 1-hop `[[wiki-links]]`.
  *   - Calls Gemini Decision 2 conditionally on ambiguous candidates (single prefill pass, 0 output tokens).
- *   - Injects ONLY winning blocks via `setExtensionPrompt` (no permanent index overhead!).
+ *   - Injects ONLY winning blocks + optional `_story_state.md` continuity anchor when older messages were hidden.
  *
  * Post-generation pipeline (`MESSAGE_RECEIVED`):
- *   - Every N turns (configurable), runs Decision-2 write/reorganization gate.
- *   - When triggered, invokes the Archivist LLM for `CREATE / UPDATE / SPLIT / MERGE / MOVE / LINK / ARCHIVE / SKIP`,
- *     validates block-ID conservation & MERGE↔SPLIT cycle guards, writes files atomically, and pushes an Undo snapshot.
+ *   - Runs 5-Detector Decision-2 Importance Radar (`plot`, `character_reveal`, `state_shift`, `scene_ended`, `already_known`).
+ *   - When triggered, invokes the Archivist LLM for `CREATE / UPDATE / SPLIT / MERGE / MOVE / LINK / ARCHIVE / SKIP`
+ *     with strict block-ID conservation, MERGE↔SPLIT cycle guards, and Undo snapshots.
+ *   - Monitors live context budget; when active tokens exceed threshold X, runs Safety Harvest on any uncurated
+ *     older messages + refreshes `_story_state.md`, then hides the old prefix via SillyTavern's native `/hide`
+ *     (`hideChatMessageRange` / `is_system`) with 1-click Unhide rollback!
  */
 
-import { normalizeMarkdownText, parseMarkdownDocument, sanitizeFileName } from './src/markdownBlocks.js';
+import {
+    normalizeMarkdownText,
+    parseMarkdownDocument,
+    sanitizeFileName,
+    toWikiStem,
+} from './src/markdownBlocks.js';
 import { embedTexts, evaluateDecisions } from './src/apiClients.js';
 import { buildMemoryCorpus, DEFAULT_RETRIEVAL_CONFIG, retrieveMemoriesForTurn } from './src/retrievalEngine.js';
 import {
@@ -23,6 +31,13 @@ import {
     runMemoryCurator,
     undoMemoryTransaction,
 } from './src/memoryOperations.js';
+import {
+    DEFAULT_AUTO_HIDE_CONFIG,
+    estimateTextTokens,
+    executeAutoHide,
+    measureChatContext,
+    rollbackAutoHide,
+} from './src/contextAutoHide.js';
 import { HybridMemoryStore } from './src/storageAdapter.js';
 
 const EXTENSION_KEY = 'sillymory';
@@ -66,6 +81,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 
     retrieval: { ...DEFAULT_RETRIEVAL_CONFIG },
     organizer: { ...DEFAULT_ORGANIZER_CONFIG },
+    autoHide: { ...DEFAULT_AUTO_HIDE_CONFIG },
 
     // Fallback browser vault for character scope when server plugin isn't installed
     browserCharacterVaults: {},
@@ -74,6 +90,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
 let runtimeStore = null;
 let curatorBusy = false;
 let lastTurnTrace = null;
+let lastInjectedBlocks = [];
+let lastRadarReport = null;
+let cachedNativeHideFn = undefined;
 
 function getSTContext() {
     return globalThis.SillyTavern?.getContext?.() || null;
@@ -87,7 +106,6 @@ function getSettings() {
         bag[EXTENSION_KEY] = structuredClone(DEFAULT_SETTINGS);
     }
     const s = bag[EXTENSION_KEY];
-    // Deep-fill missing defaults safely on upgrades
     for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
         if (s[k] === undefined) {
             s[k] = structuredClone(v);
@@ -152,13 +170,25 @@ function getStore() {
             const ctx = getSTContext();
             if (scope === 'chat' && ctx?.chatMetadata) {
                 if (!ctx.chatMetadata.sillymory_vault) {
-                    ctx.chatMetadata.sillymory_vault = { files: {}, vectors: { modelSignature: '', vectors: {} }, journal: [], guard: {} };
+                    ctx.chatMetadata.sillymory_vault = {
+                        files: {},
+                        vectors: { modelSignature: '', vectors: {} },
+                        journal: [],
+                        guard: {},
+                        hideState: { evacuatedUpTo: -1, batches: [] },
+                    };
                 }
                 return ctx.chatMetadata.sillymory_vault;
             }
             const s = getSettings();
             if (!s.browserCharacterVaults[scopeId]) {
-                s.browserCharacterVaults[scopeId] = { files: {}, vectors: { modelSignature: '', vectors: {} }, journal: [], guard: {} };
+                s.browserCharacterVaults[scopeId] = {
+                    files: {},
+                    vectors: { modelSignature: '', vectors: {} },
+                    journal: [],
+                    guard: {},
+                    hideState: { evacuatedUpTo: -1, batches: [] },
+                };
             }
             return s.browserCharacterVaults[scopeId];
         },
@@ -190,15 +220,86 @@ async function buildTransport(settings) {
     };
 }
 
+/**
+ * Resolve SillyTavern's native `hideChatMessageRange(start, end, unhide)` function dynamically
+ * (works across ST third-party folders `/scripts/extensions/third-party/Sillymory/` and built-in `/scripts/extensions/Sillymory/`),
+ * with a clean DOM + `chat[i].is_system` + `saveChatConditional` fallback.
+ */
+async function resolveNativeHideRangeFn() {
+    if (cachedNativeHideFn !== undefined) return cachedNativeHideFn;
+    const ctx = getSTContext();
+    if (typeof ctx?.hideChatMessageRange === 'function') {
+        cachedNativeHideFn = ctx.hideChatMessageRange;
+        return cachedNativeHideFn;
+    }
+    if (typeof window !== 'undefined') {
+        for (const relPath of ['../../../chats.js', '../../chats.js', '/scripts/chats.js']) {
+            try {
+                const mod = await import(relPath);
+                if (typeof mod?.hideChatMessageRange === 'function') {
+                    cachedNativeHideFn = mod.hideChatMessageRange;
+                    return cachedNativeHideFn;
+                }
+            } catch {
+                /* try next relative location */
+            }
+        }
+    }
+    cachedNativeHideFn = null;
+    return null;
+}
+
+async function applyTavernHideRange(start, end, unhide) {
+    const nativeFn = await resolveNativeHideRangeFn();
+    const ctx = getSTContext();
+    if (nativeFn) {
+        await nativeFn(start, end, unhide);
+    } else if (Array.isArray(ctx?.chat)) {
+        const hide = !unhide;
+        for (let i = start; i <= end; i++) {
+            if (!ctx.chat[i]) continue;
+            ctx.chat[i].is_system = hide;
+            if (typeof document !== 'undefined') {
+                const block = document.querySelector(`.mes[mesid="${i}"]`);
+                if (block) block.setAttribute('is_system', String(hide));
+            }
+        }
+    }
+    await ctx?.saveChatConditional?.();
+}
+
+function getActiveMaxContextTokens(settings, overrideSize = 0) {
+    if (Number(overrideSize) > 512) return Number(overrideSize);
+    const ctx = getSTContext();
+    const fromCtx = Number(
+        ctx?.maxContext
+        || ctx?.chatCompletionSettings?.openai_max_context
+        || ctx?.powerUserSettings?.context_size
+        || 0,
+    );
+    if (fromCtx > 512) return fromCtx;
+    return Number(settings?.autoHide?.fallbackMaxContextTokens) || 81920;
+}
+
+function getStaticCardOverheadTokens() {
+    const cardText = getKnownCardSummary();
+    return estimateTextTokens(cardText) + 450; // Card + base system prompt margin
+}
+
 function extractChatMessages(chatArray) {
     if (!Array.isArray(chatArray)) return [];
-    return chatArray
-        .filter(m => m && !m.is_system && typeof m.mes === 'string' && m.mes.trim())
-        .map(m => ({
+    const out = [];
+    for (let i = 0; i < chatArray.length; i++) {
+        const m = chatArray[i];
+        if (!m || m.is_system || typeof m.mes !== 'string' || !m.mes.trim()) continue;
+        out.push({
+            index: i,
             role: m.is_user ? 'user' : 'assistant',
             name: m.name || (m.is_user ? 'User' : 'Character'),
             text: m.mes,
-        }));
+        });
+    }
+    return out;
 }
 
 function getKnownCardSummary() {
@@ -209,6 +310,7 @@ function getKnownCardSummary() {
     if (ch?.name) parts.push(`Character: ${ch.name}`);
     if (ch?.description) parts.push(`Description: ${String(ch.description).slice(0, 1800)}`);
     if (ch?.personality) parts.push(`Personality: ${String(ch.personality).slice(0, 600)}`);
+    if (ch?.scenario) parts.push(`Scenario: ${String(ch.scenario).slice(0, 500)}`);
     return parts.join('\n');
 }
 
@@ -250,7 +352,7 @@ function saveChatCooldownState(map) {
 // 1. PRE-GENERATION INTERCEPTOR (registered via manifest.json)
 // ============================================================================
 
-export async function runPreGenerationRecall(ephemeralChat, type) {
+export async function runPreGenerationRecall(ephemeralChat, type, contextSize = 0) {
     const settings = getSettings();
     if (!settings.enabled || type === 'quiet') {
         setPromptInjection('', settings);
@@ -265,7 +367,6 @@ export async function runPreGenerationRecall(ephemeralChat, type) {
         return null;
     }
 
-    // Load all `.md` files across active scopes + primary vector cache
     const rawFiles = [];
     for (const s of scopes) {
         const { filesMap } = await store.loadAllFiles(s.scope, s.scopeId);
@@ -276,12 +377,15 @@ export async function runPreGenerationRecall(ephemeralChat, type) {
 
     if (rawFiles.length === 0) {
         setPromptInjection('', settings);
+        refreshContextMeterUi(contextSize);
         return null;
     }
 
+    const fullChat = ephemeralChat || getSTContext()?.chat || [];
+    const hasHiddenHistory = Array.isArray(fullChat) && fullChat.some(m => Boolean(m?.is_system));
     const primaryScope = scopes[0];
     const primaryState = await store.loadState(primaryScope.scope, primaryScope.scopeId);
-    const messages = extractChatMessages(ephemeralChat || getSTContext()?.chat || []);
+    const messages = extractChatMessages(fullChat);
     const turnNumber = messages.length + 1;
     const cooldownMap = getChatCooldownState();
 
@@ -290,6 +394,7 @@ export async function runPreGenerationRecall(ephemeralChat, type) {
         messages,
         rawFiles,
         turnNumber,
+        hasHiddenHistory,
         cooldownMap,
         vectorCache: primaryState.vectorCache,
         config: settings.retrieval,
@@ -301,7 +406,6 @@ export async function runPreGenerationRecall(ephemeralChat, type) {
     setPromptInjection(result.promptText, settings);
     saveChatCooldownState(result.cooldownMap);
 
-    // Persist newly computed block embeddings so they are never recalculated!
     const nextVecCount = Object.keys(result.vectorCache?.vectors || {}).length;
     if (result.trace.embeddedNewBlocks > 0 || nextVecCount !== prevVecCount) {
         await store.saveState(primaryScope.scope, primaryScope.scopeId, {
@@ -310,22 +414,46 @@ export async function runPreGenerationRecall(ephemeralChat, type) {
     }
 
     lastTurnTrace = result.trace;
+    lastInjectedBlocks = result.injectedBlocks || [];
     renderTraceBox();
+    refreshContextMeterUi(contextSize);
     return result;
 }
 
-// Attach to globalThis for SillyTavern's `manifest.json` `generate_interceptor`
-globalThis.sillymory_generateInterceptor = async function sillymory_generateInterceptor(chat, _contextSize, _abort, type) {
+globalThis.sillymory_generateInterceptor = async function sillymory_generateInterceptor(chat, contextSize, _abort, type) {
     try {
-        await runPreGenerationRecall(chat, type);
+        await runPreGenerationRecall(chat, type, contextSize);
     } catch (err) {
         console.error('[Sillymory] Pre-generation recall failed (continuing generation safely):', err);
     }
 };
 
 // ============================================================================
-// 2. POST-TURN BACKGROUND CURATOR & MANUAL ACTIONS
+// 2. POST-TURN CURATOR + 5-DETECTOR RADAR + ZERO-LOSS AUTO-HIDE
 // ============================================================================
+
+async function persistCuratorResult(store, target, prevState, res, maxUndoEntries = 25) {
+    if (res.skipped || (!res.changedFiles?.length && !res.deletedFiles?.length)) {
+        return prevState.journal || [];
+    }
+    await store.applyFileChanges(target.scope, target.scopeId, {
+        changedFiles: res.changedFiles,
+        deletedFiles: res.deletedFiles,
+    });
+
+    const nextJournal = [...(prevState.journal || [])];
+    if (res.transaction) {
+        nextJournal.push(res.transaction);
+        while (nextJournal.length > maxUndoEntries) {
+            nextJournal.shift();
+        }
+    }
+    await store.saveState(target.scope, target.scopeId, {
+        journal: nextJournal,
+        guardState: res.guardState,
+    });
+    return nextJournal;
+}
 
 export async function triggerBackgroundCurator({ forceRun = false } = {}) {
     const settings = getSettings();
@@ -333,63 +461,89 @@ export async function triggerBackgroundCurator({ forceRun = false } = {}) {
     if (curatorBusy) return null;
 
     const ctx = getSTContext();
-    const allMessages = extractChatMessages(ctx?.chat || []);
-    if (allMessages.length === 0) return null;
+    const rawChat = ctx?.chat || [];
+    const visibleMessages = extractChatMessages(rawChat);
+    if (visibleMessages.length === 0) return null;
 
     const step = Math.max(1, Number(settings.organizer.checkEveryMessages) || 4);
-    if (!forceRun && allMessages.length % step !== 0) return null;
+    const shouldCheckRadar = forceRun || (visibleMessages.length % step === 0);
 
     curatorBusy = true;
     try {
         const store = getStore();
         const transport = await buildTransport(settings);
         const target = getTargetWriteScope(settings);
+        const ids = resolveScopeIds();
         if (!target.scopeId) return null;
 
-        const [{ filesMap }, state] = await Promise.all([
-            store.loadAllFiles(target.scope, target.scopeId),
-            store.loadState(target.scope, target.scopeId),
-        ]);
+        let res = null;
+        let sceneBoundaryDetected = false;
 
-        const windowSize = Math.max(step + 2, 6);
-        const recentMessages = allMessages.slice(-windowSize);
+        if (shouldCheckRadar) {
+            const [{ filesMap }, state] = await Promise.all([
+                store.loadAllFiles(target.scope, target.scopeId),
+                store.loadState(target.scope, target.scopeId),
+            ]);
 
-        const res = await runMemoryCurator({
-            recentMessages,
-            knownCardInfo: getKnownCardSummary(),
-            filesMap,
-            turnNumber: allMessages.length,
-            guardState: state.guardState,
-            config: settings.organizer,
-            decisionSlot: settings.decisionSlot,
-            archivistSlot: settings.archivistSlot,
-            transport,
-            forceRun,
-        });
+            const windowSize = Math.max(step + 2, 6);
+            const recentMessages = visibleMessages.slice(-windowSize);
+            const maxVisibleIndex = recentMessages[recentMessages.length - 1]?.index ?? -1;
 
-        if (!res.skipped && (res.changedFiles?.length > 0 || res.deletedFiles?.length > 0)) {
-            await store.applyFileChanges(target.scope, target.scopeId, {
-                changedFiles: res.changedFiles,
-                deletedFiles: res.deletedFiles,
+            res = await runMemoryCurator({
+                recentMessages,
+                knownCardInfo: getKnownCardSummary(),
+                activeInjectedMemories: lastInjectedBlocks,
+                filesMap,
+                turnNumber: visibleMessages.length,
+                guardState: state.guardState,
+                config: settings.organizer,
+                decisionSlot: settings.decisionSlot,
+                archivistSlot: settings.archivistSlot,
+                transport,
+                forceRun,
             });
 
-            const nextJournal = [...(state.journal || [])];
-            if (res.transaction) {
-                nextJournal.push(res.transaction);
-                while (nextJournal.length > (settings.organizer.maxUndoEntries || 25)) {
-                    nextJournal.shift();
-                }
+            if (res?.gateReport) {
+                lastRadarReport = res.gateReport;
+                renderRadarPills();
             }
-            await store.saveState(target.scope, target.scopeId, {
-                journal: nextJournal,
-                guardState: res.guardState,
-            });
+            sceneBoundaryDetected = Boolean(res?.sceneBoundaryDetected);
 
-            await refreshVaultUi();
-            notifyToast('info', `Sillymory: ${res.transaction?.summary || 'память обновлена'}`);
-        } else if (forceRun && res.skipped) {
-            notifyToast('info', `Sillymory: новых значимых фактов не найдено (${res.reason})`);
+            if (!res.skipped && (res.changedFiles?.length > 0 || res.deletedFiles?.length > 0)) {
+                await persistCuratorResult(store, target, state, res, settings.organizer.maxUndoEntries || 25);
+
+                // Advance evacuation watermark for chat hide tracker since these messages were just curated!
+                if (ids.chatId && maxVisibleIndex >= 0) {
+                    const chatState = await store.loadState('chat', ids.chatId);
+                    const prevEvac = chatState.hideState?.evacuatedUpTo ?? -1;
+                    if (maxVisibleIndex > prevEvac) {
+                        await store.saveState('chat', ids.chatId, {
+                            hideState: {
+                                ...(chatState.hideState || { batches: [] }),
+                                evacuatedUpTo: maxVisibleIndex,
+                            },
+                        });
+                    }
+                }
+
+                notifyToast('info', `Sillymory: ${res.transaction?.summary || 'память обновлена'}`);
+            } else if (forceRun && res.skipped) {
+                notifyToast('info', `Sillymory: новых значимых фактов не найдено (${res.reason})`);
+            }
         }
+
+        // Check Zero-Loss Auto-Hide after curator pass (on every turn when enabled)
+        if (settings.enabled && settings.autoHide?.enabled && ids.chatId) {
+            await runContextAutoHideInternal({
+                force: false,
+                sceneBoundaryDetected,
+                settings,
+                store,
+                transport,
+            });
+        }
+
+        await refreshVaultUi();
         return res;
     } catch (err) {
         console.error('[Sillymory] Curator error:', err);
@@ -398,6 +552,108 @@ export async function triggerBackgroundCurator({ forceRun = false } = {}) {
     } finally {
         curatorBusy = false;
     }
+}
+
+async function runContextAutoHideInternal({
+    force = false,
+    sceneBoundaryDetected = false,
+    settings = getSettings(),
+    store = getStore(),
+    transport = null,
+} = {}) {
+    const ctx = getSTContext();
+    const rawChat = ctx?.chat || [];
+    const ids = resolveScopeIds();
+    const target = getTargetWriteScope(settings);
+    if (!ids.chatId || !Array.isArray(rawChat) || rawChat.length === 0) return null;
+
+    const activeTransport = transport || await buildTransport(settings);
+    const chatState = await store.loadState('chat', ids.chatId);
+
+    const hideRes = await executeAutoHide({
+        chat: rawChat,
+        hideState: chatState.hideState,
+        maxContextTokens: getActiveMaxContextTokens(settings),
+        staticOverheadTokens: getStaticCardOverheadTokens(),
+        sceneBoundaryDetected,
+        force,
+        config: settings.autoHide,
+        hideRangeFn: applyTavernHideRange,
+        harvestChunkFn: async ({ messages, updateSceneAnchor }) => {
+            // Safety Harvest: load latest vault state & force-extract all durable facts + _story_state.md before hiding!
+            const [{ filesMap }, targetState] = await Promise.all([
+                store.loadAllFiles(target.scope, target.scopeId),
+                store.loadState(target.scope, target.scopeId),
+            ]);
+            const harvestRes = await runMemoryCurator({
+                recentMessages: messages,
+                knownCardInfo: getKnownCardSummary(),
+                activeInjectedMemories: lastInjectedBlocks,
+                filesMap,
+                turnNumber: rawChat.length,
+                guardState: targetState.guardState,
+                config: settings.organizer,
+                decisionSlot: settings.decisionSlot,
+                archivistSlot: settings.archivistSlot,
+                transport: activeTransport,
+                forceRun: true,
+                updateSceneAnchor,
+            });
+            await persistCuratorResult(store, target, targetState, harvestRes, settings.organizer.maxUndoEntries || 25);
+        },
+    });
+
+    if (hideRes.executed) {
+        await store.saveState('chat', ids.chatId, { hideState: hideRes.hideState });
+        refreshContextMeterUi();
+        notifyToast(
+            'success',
+            `Sillymory Auto-Hide: скрыто ${hideRes.batch.hiddenCount} старых сообщ. (-${hideRes.batch.freedTokens} ток., эвакуаций в .md: ${hideRes.harvestPasses})`,
+        );
+    } else if (force) {
+        notifyToast('info', `Авто-скрытие не требуется (${hideRes.reason})`);
+    }
+    return hideRes;
+}
+
+export async function triggerManualAutoHide() {
+    if (curatorBusy) return null;
+    curatorBusy = true;
+    try {
+        const res = await runContextAutoHideInternal({ force: true });
+        await refreshVaultUi();
+        return res;
+    } catch (err) {
+        notifyToast('error', `Ошибка эвакуации/хайда: ${err?.message || err}`);
+        return null;
+    } finally {
+        curatorBusy = false;
+    }
+}
+
+export async function triggerUnhideRollback(mode = 'last', batchId = '') {
+    const ctx = getSTContext();
+    const ids = resolveScopeIds();
+    if (!ids.chatId || !Array.isArray(ctx?.chat)) return null;
+
+    const store = getStore();
+    const chatState = await store.loadState('chat', ids.chatId);
+    const res = await rollbackAutoHide({
+        chat: ctx.chat,
+        hideState: chatState.hideState,
+        mode,
+        batchId,
+        hideRangeFn: applyTavernHideRange,
+    });
+
+    if (res.restored) {
+        await store.saveState('chat', ids.chatId, { hideState: res.hideState });
+        await refreshVaultUi();
+        notifyToast('success', `Раскрыто сообщений (/unhide): ${res.restoredCount}`);
+    } else {
+        notifyToast('warning', mode === 'all' ? 'В чате нет скрытых сообщений' : 'Нет записанных пачек авто-хайда для отката');
+    }
+    return res;
 }
 
 export async function handleUndoLastOperation(scopeOverride = '') {
@@ -440,18 +696,80 @@ function notifyToast(level, msg) {
 }
 
 // ============================================================================
-// 3. UI BINDING (Settings Drawer + Obsidian Vault Editor + Wand Menu)
+// 3. UI: CONTEXT GAUGE, SEGMENTED TABS, RADAR PILLS & OBSIDIAN STUDIO MODAL
 // ============================================================================
+
+function formatInt(n) {
+    return Number(n || 0).toLocaleString('ru-RU');
+}
+
+function refreshContextMeterUi(overrideMax = 0) {
+    if (typeof document === 'undefined') return;
+    const settings = getSettings();
+    const chat = getSTContext()?.chat || [];
+    const metrics = measureChatContext(chat, {
+        maxContextTokens: getActiveMaxContextTokens(settings, overrideMax),
+        staticOverheadTokens: getStaticCardOverheadTokens(),
+        config: settings.autoHide,
+    });
+
+    const summaryEl = document.getElementById('sm_ctx_summary');
+    const hiddenEl = document.getElementById('sm_ctx_hidden_pill');
+    const fillEl = document.getElementById('sm_ctx_fill');
+    const markerEl = document.getElementById('sm_ctx_marker');
+
+    if (summaryEl) {
+        summaryEl.innerHTML = `<i class="fa-solid fa-gauge-high"></i> Контекст: <b>${formatInt(metrics.totalActiveTokens)}</b> / ${formatInt(metrics.maxContextTokens)} ток. (${metrics.fillPercentOfMax}%) · Порог хайда: ${formatInt(metrics.effectiveThreshold)} ток.`;
+    }
+    if (hiddenEl) {
+        hiddenEl.textContent = `Скрыто (/hide): ${metrics.hiddenCount} сообщ. (${formatInt(metrics.hiddenChatTokens)} ток.)`;
+    }
+    if (fillEl) {
+        const pct = Math.min(100, Math.max(0, (metrics.totalActiveTokens / metrics.maxContextTokens) * 100));
+        fillEl.style.width = `${pct.toFixed(1)}%`;
+        fillEl.classList.toggle('is-hot', metrics.totalActiveTokens >= metrics.effectiveThreshold * 0.92);
+    }
+    if (markerEl) {
+        const markPct = Math.min(99, Math.max(5, (metrics.effectiveThreshold / metrics.maxContextTokens) * 100));
+        markerEl.style.left = `${markPct.toFixed(1)}%`;
+    }
+}
+
+function renderRadarPills() {
+    if (typeof document === 'undefined') return;
+    const wrap = document.getElementById('sm_radar_pills');
+    if (!wrap || !lastRadarReport?.detectors) return;
+
+    const thresh = getSettings().organizer.writeGateThreshold || 0.6;
+    const dupThresh = getSettings().organizer.duplicateGateThreshold || 0.78;
+    const d = lastRadarReport.detectors;
+    const labels = [
+        ['plotEvent', 'Сюжет', d.plotEvent, d.plotEvent >= thresh, false],
+        ['charReveal', 'Персонаж/Лор', d.charReveal, d.charReveal >= thresh, false],
+        ['stateShift', 'Сдвиг/Предметы', d.stateShift, d.stateShift >= thresh, false],
+        ['sceneEnded', 'Конец сцены', d.sceneEnded, d.sceneEnded >= thresh, false],
+        ['alreadyKnown', 'Анти-дубль', d.alreadyKnown, false, d.alreadyKnown >= dupThresh],
+    ];
+
+    for (const [key, title, val, isLit, isDup] of labels) {
+        const chip = wrap.querySelector(`[data-det="${key}"]`);
+        if (!chip) continue;
+        chip.textContent = `${title}: ${(Number(val || 0) * 100).toFixed(0)}%`;
+        chip.classList.toggle('is-lit', Boolean(isLit));
+        chip.classList.toggle('is-dup', Boolean(isDup));
+    }
+}
 
 async function refreshVaultUi() {
     if (typeof document === 'undefined') return;
-    const settings = getSettings();
+    refreshContextMeterUi();
+
     const store = getStore();
     const hasPlugin = await store.probePlugin();
 
     const badge = document.getElementById('sm_storage_badge');
     if (badge) {
-        badge.textContent = hasPlugin ? '💾 На диске (Server Plugin)' : '🌐 Browser Storage (без плагина)';
+        badge.textContent = hasPlugin ? '💾 На диске (Obsidian)' : '🌐 Browser Storage';
         badge.className = `sm-badge ${hasPlugin ? '' : 'sm-badge-warn'}`;
         if (store.storagePathHint) badge.title = store.storagePathHint;
     }
@@ -500,7 +818,13 @@ async function refreshVaultUi() {
             const doc = parseMarkdownDocument(filesMap[name], name);
             const opt = document.createElement('option');
             opt.value = name;
-            const prefix = doc.meta.archived ? '📦 ' : doc.meta.kind === 'index' ? '🗂️ ' : '📄 ';
+            const prefix = doc.meta.archived
+                ? '📦 '
+                : doc.meta.kind === 'anchor'
+                    ? '🧭 '
+                    : doc.meta.kind === 'index'
+                        ? '🗂️ '
+                        : '📄 ';
             opt.textContent = `${prefix}${name} (${doc.blocks.length} бл.) — ${doc.title}`;
             fileSelect.appendChild(opt);
         }
@@ -516,9 +840,9 @@ function renderTraceBox() {
     if (!box || !lastTurnTrace) return;
     const t = lastTurnTrace;
     const lines = [
-        `Ход #${t.turnNumber} (${t.latencyMs} мс) · База: ${t.totalBlocks} блоков (новых векторов: ${t.embeddedNewBlocks})`,
+        `Ход #${t.turnNumber} (${t.latencyMs} мс) · Активных блоков: ${t.totalBlocks} (новых векторов: ${t.embeddedNewBlocks}) · Якорь сцены: ${t.anchorActive ? 'ВКЛ' : '—'}`,
         `Хуки: ${t.hookHits.length} · Top-K эмбеддинги: ${t.semanticTopK.length} · [[Ссылки]]: ${t.linkedCandidates.length} · Cooldown пропуск: ${t.cooldownSkipped.length}`,
-        `Decision вызван: ${t.decisionCalled ? 'ДА' : 'НЕТ (сработал условный байпас)'} · Впрыснуто в контекст: ${t.injected.length}`,
+        `Decision вызван: ${t.decisionCalled ? 'ДА' : 'НЕТ (условный байпас)'} · Впрыснуто в сцену: ${t.injected.length}`,
     ];
     if (t.injected.length) {
         lines.push(`Инъекция: ${t.injected.map(i => `${i.uid} (${i.score}, ${i.reason})`).join(' | ')}`);
@@ -529,19 +853,397 @@ function renderTraceBox() {
     box.textContent = lines.join('\n');
 }
 
+function escapeHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function renderBlockTextWithWikiLinks(rawText) {
+    const escaped = escapeHtml(rawText);
+    return escaped.replace(/\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g, (_m, target) => {
+        const stem = target.trim();
+        return `<a href="#" class="sm-inline-wikilink" data-wikilink="${escapeHtml(stem)}">[[${escapeHtml(stem)}]]</a>`;
+    });
+}
+
+// ============================================================================
+// FULLSCREEN OBSIDIAN MEMORY STUDIO MODAL
+// ============================================================================
+
+export async function openMemoryStudioModal(initialScope = '') {
+    if (typeof document === 'undefined') return;
+    document.getElementById('sm_studio_modal')?.remove();
+
+    const backdrop = document.createElement('div');
+    backdrop.id = 'sm_studio_modal';
+    backdrop.className = 'sm-studio-backdrop';
+    backdrop.innerHTML = `
+        <div class="sm-studio-window" role="dialog" aria-label="Sillymory Memory Studio">
+            <div class="sm-studio-topbar">
+                <div class="sm-studio-title">
+                    <span class="sm-brand-orb"><i class="fa-solid fa-diagram-project"></i></span>
+                    <span>Sillymory · Студия памяти</span>
+                    <select id="sm_st_scope" class="text_pole sm-select-compact">
+                        <option value="chat">Папка текущего чата</option>
+                        <option value="character">Общая папка персонажа</option>
+                    </select>
+                </div>
+                <div class="sm-studio-toolbar">
+                    <button id="sm_st_mode_btn" class="menu_button sm-btn-sm sm-btn-accent" type="button">
+                        <i class="fa-solid fa-code"></i> Режим: Карточки
+                    </button>
+                    <button id="sm_st_new_btn" class="menu_button sm-btn-sm" type="button">
+                        <i class="fa-solid fa-plus"></i> Новый .md
+                    </button>
+                    <button id="sm_st_undo_btn" class="menu_button sm-btn-sm" type="button">
+                        <i class="fa-solid fa-rotate-left"></i> Undo
+                    </button>
+                    <button id="sm_st_close_btn" class="menu_button sm-btn-sm" type="button">
+                        <i class="fa-solid fa-xmark"></i> Закрыть
+                    </button>
+                </div>
+            </div>
+
+            <div class="sm-studio-body">
+                <div class="sm-studio-left">
+                    <div class="sm-studio-search-box">
+                        <input id="sm_st_search" type="text" class="text_pole" placeholder="Поиск по файлам, хукам и тексту…" />
+                    </div>
+                    <div id="sm_st_filelist" class="sm-studio-filelist"></div>
+                </div>
+
+                <div class="sm-studio-center">
+                    <div id="sm_st_doc_header" class="sm-doc-header"></div>
+                    <div id="sm_st_canvas" class="sm-doc-canvas"></div>
+                </div>
+
+                <div class="sm-studio-right">
+                    <div>
+                        <div class="sm-side-section-title"><i class="fa-solid fa-arrow-turn-up"></i> Обратные ссылки (Backlinks)</div>
+                        <div id="sm_st_backlinks" class="sm-side-list"></div>
+                    </div>
+                    <div>
+                        <div class="sm-side-section-title"><i class="fa-solid fa-clock-rotate-left"></i> Журнал транзакций (Undo)</div>
+                        <div id="sm_st_journal" class="sm-side-list"></div>
+                    </div>
+                    <div>
+                        <div class="sm-side-section-title"><i class="fa-solid fa-eye-slash"></i> Пачки авто-хайда (/hide)</div>
+                        <div id="sm_st_hides" class="sm-side-list"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    const scopeSel = backdrop.querySelector('#sm_st_scope');
+    scopeSel.value = initialScope || document.getElementById('sm_editor_scope')?.value || 'chat';
+
+    let editMode = false; // false = visual cards, true = raw markdown
+    let activeFile = '';
+    let filterQuery = '';
+    let cachedFiles = {};
+    let cachedDocs = {};
+    let cachedState = {};
+    let chatHideState = { batches: [] };
+
+    const loadStudioData = async () => {
+        const scope = scopeSel.value;
+        const ids = resolveScopeIds();
+        const scopeId = scope === 'character' ? ids.characterId : ids.chatId;
+        const store = getStore();
+        const [{ filesMap }, state, cState] = await Promise.all([
+            store.loadAllFiles(scope, scopeId),
+            store.loadState(scope, scopeId),
+            ids.chatId ? store.loadState('chat', ids.chatId) : Promise.resolve({ hideState: { batches: [] } }),
+        ]);
+        cachedFiles = filesMap;
+        cachedState = state;
+        chatHideState = cState.hideState || { batches: [] };
+        cachedDocs = {};
+        for (const [fn, raw] of Object.entries(filesMap)) {
+            cachedDocs[fn] = parseMarkdownDocument(raw, fn);
+        }
+        const names = Object.keys(cachedFiles).sort((a, b) => a.localeCompare(b));
+        if (!activeFile || !cachedFiles[activeFile]) {
+            activeFile = names[0] || '';
+        }
+        renderStudio();
+    };
+
+    const jumpToWikiTarget = stemRaw => {
+        const targetLower = toWikiStem(stemRaw).toLowerCase();
+        const match = Object.keys(cachedFiles).find(fn => toWikiStem(fn).toLowerCase() === targetLower);
+        if (match) {
+            activeFile = match;
+            editMode = false;
+            renderStudio();
+        } else {
+            notifyToast('warning', `Заметка [[${stemRaw}]] пока не создана`);
+        }
+    };
+
+    const renderStudio = () => {
+        const fileListEl = backdrop.querySelector('#sm_st_filelist');
+        const headerEl = backdrop.querySelector('#sm_st_doc_header');
+        const canvasEl = backdrop.querySelector('#sm_st_canvas');
+        const backlinksEl = backdrop.querySelector('#sm_st_backlinks');
+        const journalEl = backdrop.querySelector('#sm_st_journal');
+        const hidesEl = backdrop.querySelector('#sm_st_hides');
+        const modeBtn = backdrop.querySelector('#sm_st_mode_btn');
+        const undoBtn = backdrop.querySelector('#sm_st_undo_btn');
+
+        modeBtn.innerHTML = editMode
+            ? '<i class="fa-solid fa-grip"></i> Режим: Markdown (клик — карточки)'
+            : '<i class="fa-solid fa-code"></i> Режим: Карточки (клик — код)';
+        undoBtn.disabled = !(cachedState.journal?.length > 0);
+
+        const q = filterQuery.trim().toLowerCase();
+        const names = Object.keys(cachedFiles)
+            .sort((a, b) => a.localeCompare(b))
+            .filter(fn => {
+                if (!q) return true;
+                const d = cachedDocs[fn];
+                return fn.toLowerCase().includes(q)
+                    || d.title.toLowerCase().includes(q)
+                    || d.meta.hooks.some(h => h.toLowerCase().includes(q))
+                    || cachedFiles[fn].toLowerCase().includes(q);
+            });
+
+        fileListEl.innerHTML = names.length
+            ? names.map(fn => {
+                const d = cachedDocs[fn];
+                const icon = d.meta.archived
+                    ? '📦'
+                    : d.meta.kind === 'anchor'
+                        ? '🧭'
+                        : d.meta.kind === 'index'
+                            ? '🗂️'
+                            : '📄';
+                return `
+                    <div class="sm-file-item ${fn === activeFile ? 'active' : ''}" data-fn="${escapeHtml(fn)}">
+                        <div class="sm-file-item-main">
+                            <span class="sm-file-item-title">${icon} ${escapeHtml(d.title || fn)}</span>
+                            <span class="sm-file-item-sub">${escapeHtml(fn)}</span>
+                        </div>
+                        <span class="sm-file-count">${d.blocks.length}</span>
+                    </div>
+                `;
+            }).join('')
+            : '<div class="sm-empty-state">Файлов нет</div>';
+
+        fileListEl.querySelectorAll('.sm-file-item').forEach(el => {
+            el.addEventListener('click', () => {
+                activeFile = el.getAttribute('data-fn') || '';
+                renderStudio();
+            });
+        });
+
+        // Center stage
+        if (!activeFile || !cachedDocs[activeFile]) {
+            headerEl.innerHTML = '<div class="sm-doc-heading"><h3>Нет выбранной заметки</h3></div>';
+            canvasEl.innerHTML = '<div class="sm-empty-state">Создай заметку кнопкой «+ Новый .md» или запусти куратора памяти на текущем чате.</div>';
+            backlinksEl.innerHTML = '<div class="sm-empty-state">—</div>';
+        } else {
+            const doc = cachedDocs[activeFile];
+            const hookChips = doc.meta.hooks.map(h => `<span class="sm-chip-hook"><i class="fa-solid fa-magnet"></i> ${escapeHtml(h)}</span>`).join('');
+            const linkChips = doc.meta.links.map(l => `<span class="sm-chip-link" data-wikilink="${escapeHtml(l)}"><i class="fa-solid fa-link"></i> [[${escapeHtml(l)}]]</span>`).join('');
+
+            headerEl.innerHTML = `
+                <div class="sm-doc-heading">
+                    <h3>${escapeHtml(doc.title)} <small style="opacity:0.55;font-weight:400">(${escapeHtml(doc.fileName)} · ${escapeHtml(doc.meta.kind)})</small></h3>
+                    <div class="sm-doc-meta-chips">${hookChips}${linkChips || '<span style="font-size:0.76em;opacity:0.55">Без внешних ссылок</span>'}</div>
+                </div>
+                <div class="sm-inline-btns">
+                    ${editMode ? '<button id="sm_st_save_raw" class="menu_button sm-btn-sm sm-btn-accent" type="button"><i class="fa-solid fa-floppy-disk"></i> Сохранить .md</button>' : ''}
+                    <button id="sm_st_archive_toggle" class="menu_button sm-btn-sm" type="button">
+                        <i class="fa-solid fa-box-archive"></i> ${doc.meta.archived ? 'Разархивировать' : 'В архив'}
+                    </button>
+                </div>
+            `;
+
+            if (editMode) {
+                canvasEl.innerHTML = `<textarea id="sm_st_raw_ta" class="text_pole sm-studio-raw-editor">${escapeHtml(cachedFiles[activeFile])}</textarea>`;
+                headerEl.querySelector('#sm_st_save_raw')?.addEventListener('click', async () => {
+                    const ta = canvasEl.querySelector('#sm_st_raw_ta');
+                    if (!ta) return;
+                    const scope = scopeSel.value;
+                    const ids = resolveScopeIds();
+                    const scopeId = scope === 'character' ? ids.characterId : ids.chatId;
+                    const normalized = normalizeMarkdownText(ta.value, activeFile);
+                    await getStore().applyFileChanges(scope, scopeId, {
+                        changedFiles: [{ fileName: activeFile, content: normalized }],
+                    });
+                    editMode = false;
+                    await loadStudioData();
+                    await refreshVaultUi();
+                    notifyToast('success', `Сохранено: ${activeFile}`);
+                });
+            } else if (doc.blocks.length === 0) {
+                canvasEl.innerHTML = `<div class="sm-empty-state">${doc.meta.kind === 'index' ? 'Это навигационный файл-индекс после SPLIT. Кликни по [[ссылкам]] выше для перехода к дочерним заметкам.' : 'В файле пока нет блоков.'}</div>`;
+            } else {
+                canvasEl.innerHTML = doc.blocks.map((b, idx) => {
+                    const bHooks = (b.hooks || []).map(h => `<span class="sm-chip-hook">${escapeHtml(h)}</span>`).join(' ');
+                    return `
+                        <div class="sm-block-card">
+                            <div class="sm-block-card-head">
+                                <span>Блок #${idx + 1} · <span class="sm-block-id">${escapeHtml(b.id)}</span></span>
+                                <span>${bHooks}</span>
+                            </div>
+                            <div class="sm-block-body">${renderBlockTextWithWikiLinks(b.text)}</div>
+                        </div>
+                    `;
+                }).join('');
+            }
+
+            // Bind archive button & clickable [[wiki-links]]
+            headerEl.querySelector('#sm_st_archive_toggle')?.addEventListener('click', async () => {
+                const scope = scopeSel.value;
+                const ids = resolveScopeIds();
+                const scopeId = scope === 'character' ? ids.characterId : ids.chatId;
+                const res = applyMemoryOperations({
+                    operations: [{ action: 'ARCHIVE', file: activeFile, archived: !doc.meta.archived }],
+                    filesMap: cachedFiles,
+                });
+                if (res.changedFiles.length) {
+                    await getStore().applyFileChanges(scope, scopeId, { changedFiles: res.changedFiles });
+                    await loadStudioData();
+                    await refreshVaultUi();
+                }
+            });
+
+            backdrop.querySelectorAll('[data-wikilink]').forEach(el => {
+                el.addEventListener('click', ev => {
+                    ev.preventDefault();
+                    jumpToWikiTarget(el.getAttribute('data-wikilink') || '');
+                });
+            });
+
+            // Compute Backlinks pointing to `activeFile`
+            const myStem = toWikiStem(activeFile).toLowerCase();
+            const inbound = Object.values(cachedDocs).filter(
+                other => other.fileName !== activeFile && other.meta.links.some(l => l.toLowerCase() === myStem),
+            );
+            backlinksEl.innerHTML = inbound.length
+                ? inbound.map(d => `<div class="sm-chip-link" data-backlink="${escapeHtml(d.fileName)}">← ${escapeHtml(d.title)} (${escapeHtml(d.fileName)})</div>`).join('')
+                : '<div class="sm-tx-item" style="opacity:0.6">Нет входящих ссылок</div>';
+            backlinksEl.querySelectorAll('[data-backlink]').forEach(el => {
+                el.addEventListener('click', () => {
+                    activeFile = el.getAttribute('data-backlink') || '';
+                    renderStudio();
+                });
+            });
+        }
+
+        // Right column: Undo Journal
+        const txs = [...(cachedState.journal || [])].reverse().slice(0, 8);
+        journalEl.innerHTML = txs.length
+            ? txs.map(tx => `<div class="sm-tx-item"><b>${escapeHtml(tx.summary || tx.txId)}</b><span>Ход #${tx.turnNumber || 0}</span></div>`).join('')
+            : '<div class="sm-tx-item" style="opacity:0.6">Транзакций пока нет</div>';
+
+        // Right column: Auto-Hide Batches with per-batch Unhide button
+        const batches = (chatHideState.batches || []).slice(0, 6);
+        hidesEl.innerHTML = batches.length
+            ? batches.map(b => {
+                const rangeStr = (b.ranges || []).map(r => `#${r.start}..#${r.end}`).join(', ');
+                return `
+                    <div class="sm-tx-item">
+                        <b>Скрыто ${b.hiddenCount} сообщ. (${escapeHtml(rangeStr)})</b>
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;">
+                            <span>-${formatInt(b.freedTokens)} ток.</span>
+                            <button class="menu_button sm-btn-sm" data-unhide-id="${escapeHtml(b.id)}" type="button">Вернуть</button>
+                        </div>
+                    </div>
+                `;
+            }).join('')
+            : '<div class="sm-tx-item" style="opacity:0.6">Авто-хайд ещё не срабатывал</div>';
+
+        hidesEl.querySelectorAll('[data-unhide-id]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                await triggerUnhideRollback('batch', btn.getAttribute('data-unhide-id') || '');
+                await loadStudioData();
+            });
+        });
+    };
+
+    // Modal toolbar events
+    backdrop.addEventListener('click', ev => {
+        if (ev.target === backdrop) backdrop.remove();
+    });
+    backdrop.querySelector('#sm_st_close_btn')?.addEventListener('click', () => backdrop.remove());
+    scopeSel.addEventListener('change', () => { activeFile = ''; loadStudioData(); });
+    backdrop.querySelector('#sm_st_search')?.addEventListener('input', ev => {
+        filterQuery = ev.target.value || '';
+        renderStudio();
+    });
+    backdrop.querySelector('#sm_st_mode_btn')?.addEventListener('click', () => {
+        editMode = !editMode;
+        renderStudio();
+    });
+    backdrop.querySelector('#sm_st_undo_btn')?.addEventListener('click', async () => {
+        await handleUndoLastOperation(scopeSel.value);
+        await loadStudioData();
+    });
+    backdrop.querySelector('#sm_st_new_btn')?.addEventListener('click', async () => {
+        const raw = globalThis.prompt?.('Имя нового .md файла:', 'new_topic.md');
+        const clean = sanitizeFileName(raw);
+        if (!clean) return;
+        const scope = scopeSel.value;
+        const ids = resolveScopeIds();
+        const scopeId = scope === 'character' ? ids.characterId : ids.chatId;
+        const initial = normalizeMarkdownText(`# ${clean.replace(/\.md$/i, '')}\n\nНовая запись памяти.`, clean);
+        await getStore().applyFileChanges(scope, scopeId, {
+            changedFiles: [{ fileName: clean, content: initial }],
+        });
+        activeFile = clean;
+        editMode = true;
+        await loadStudioData();
+        await refreshVaultUi();
+    });
+
+    await loadStudioData();
+}
+
+// ============================================================================
+// 4. SETTINGS DRAWER BINDING & WAND MENU
+// ============================================================================
+
 function bindControls() {
     const s = getSettings();
-    const bindCheck = (id, get, set) => {
+
+    // Segmented Tabs
+    document.querySelectorAll('.sm-tab[data-sm-tab]').forEach(tabBtn => {
+        tabBtn.addEventListener('click', () => {
+            const target = tabBtn.getAttribute('data-sm-tab');
+            document.querySelectorAll('.sm-tab[data-sm-tab]').forEach(b => b.classList.toggle('active', b === tabBtn));
+            document.querySelectorAll('.sm-tab-pane[data-sm-pane]').forEach(p => {
+                p.classList.toggle('active', p.getAttribute('data-sm-pane') === target);
+            });
+        });
+    });
+
+    const bindCheck = (id, get, set, after) => {
         const el = document.getElementById(id);
         if (!el) return;
         el.checked = Boolean(get());
-        el.addEventListener('change', () => { set(el.checked); saveSettings(); });
+        el.addEventListener('change', () => {
+            set(el.checked);
+            saveSettings();
+            after?.();
+        });
     };
-    const bindVal = (id, get, set, parser = v => v) => {
+    const bindVal = (id, get, set, parser = v => v, after) => {
         const el = document.getElementById(id);
         if (!el) return;
         el.value = get() ?? '';
-        el.addEventListener('change', () => { set(parser(el.value)); saveSettings(); });
+        el.addEventListener('change', () => {
+            set(parser(el.value));
+            saveSettings();
+            after?.();
+        });
     };
 
     bindCheck('sm_enabled', () => s.enabled, v => { s.enabled = v; });
@@ -550,6 +1252,23 @@ function bindControls() {
     bindVal('sm_inject_depth', () => s.injectDepth, v => { s.injectDepth = v; }, Number);
     bindVal('sm_inject_role', () => s.injectRole, v => { s.injectRole = v; });
     bindCheck('sm_use_server_proxy', () => s.useServerProxy, v => { s.useServerProxy = v; });
+
+    // Auto-Hide & Continuity Anchor controls
+    bindCheck('sm_autohide_enabled', () => s.autoHide.enabled, v => { s.autoHide.enabled = v; }, refreshContextMeterUi);
+    bindVal('sm_autohide_mode', () => s.autoHide.mode, v => { s.autoHide.mode = v; }, v => v, refreshContextMeterUi);
+    bindVal('sm_autohide_percent', () => s.autoHide.thresholdPercent, v => { s.autoHide.thresholdPercent = v; }, Number, refreshContextMeterUi);
+    bindVal('sm_autohide_tokens', () => s.autoHide.thresholdTokens, v => { s.autoHide.thresholdTokens = v; }, Number, refreshContextMeterUi);
+    bindVal('sm_autohide_tail', () => s.autoHide.preserveRecentMessages, v => { s.autoHide.preserveRecentMessages = v; }, Number);
+    bindVal('sm_autohide_ratio', () => s.autoHide.targetAfterHideRatio, v => { s.autoHide.targetAfterHideRatio = v; }, Number);
+    bindVal('sm_autohide_maxctx', () => s.autoHide.fallbackMaxContextTokens, v => { s.autoHide.fallbackMaxContextTokens = v; }, Number, refreshContextMeterUi);
+    bindCheck('sm_autohide_keep_first', () => s.autoHide.keepFirstMessage, v => { s.autoHide.keepFirstMessage = v; });
+    bindCheck('sm_autohide_scene_sync', () => s.autoHide.preferSceneBoundary, v => { s.autoHide.preferSceneBoundary = v; });
+    bindCheck('sm_inject_anchor', () => s.retrieval.injectSceneAnchor, v => { s.retrieval.injectSceneAnchor = v; });
+
+    document.getElementById('sm_hide_now_btn')?.addEventListener('click', () => triggerManualAutoHide());
+    document.getElementById('sm_unhide_last_btn')?.addEventListener('click', () => triggerUnhideRollback('last'));
+    document.getElementById('sm_unhide_all_btn')?.addEventListener('click', () => triggerUnhideRollback('all'));
+    document.getElementById('sm_open_studio_btn')?.addEventListener('click', () => openMemoryStudioModal());
 
     // Decision slot
     bindCheck('sm_dec_enabled', () => s.decisionSlot.enabled, v => { s.decisionSlot.enabled = v; });
@@ -581,6 +1300,7 @@ function bindControls() {
     bindVal('sm_auto_inject_score', () => s.retrieval.autoInjectSemanticScore, v => { s.retrieval.autoInjectSemanticScore = v; }, Number);
     bindVal('sm_cooldown_turns', () => s.retrieval.cooldownTurns, v => { s.retrieval.cooldownTurns = v; }, Number);
     bindVal('sm_check_every', () => s.organizer.checkEveryMessages, v => { s.organizer.checkEveryMessages = v; }, Number);
+    bindVal('sm_write_threshold', () => s.organizer.writeGateThreshold, v => { s.organizer.writeGateThreshold = v; }, Number);
     bindVal('sm_min_split_blocks', () => s.organizer.minBlocksForSplit, v => { s.organizer.minBlocksForSplit = v; }, Number);
     bindVal('sm_max_chars', () => s.retrieval.maxInjectedChars, v => { s.retrieval.maxInjectedChars = v; }, Number);
     bindCheck('sm_enable_hooks', () => s.retrieval.enableHooks, v => { s.retrieval.enableHooks = v; });
@@ -621,7 +1341,7 @@ function bindControls() {
         triggerBackgroundCurator({ forceRun: true });
     });
 
-    // Vault Editor actions
+    // Quick Vault Editor actions
     document.getElementById('sm_editor_scope')?.addEventListener('change', () => refreshVaultUi());
     document.getElementById('sm_file_select')?.addEventListener('change', async e => {
         const scope = document.getElementById('sm_editor_scope')?.value || 'chat';
@@ -712,7 +1432,7 @@ function bindControls() {
             timestamp: new Date().toISOString(),
             turnNumber: 0,
             summary: `Удаление ${name}`,
-            applied: [{ action: 'DELETE', file: name }],
+            applied: [{ action: 'MANUAL_DELETE', file: name }],
             snapshots: [{
                 fileName: name,
                 existedBefore: true,
@@ -727,6 +1447,7 @@ function bindControls() {
             journal: [...(state.journal || []).slice(-24), tx],
         });
         await refreshVaultUi();
+        notifyToast('info', `Удалено: ${name}`);
     });
 
     document.getElementById('sm_undo_btn')?.addEventListener('click', () => handleUndoLastOperation());
@@ -776,15 +1497,36 @@ function bindControls() {
     });
 }
 
-function attachWandMenuButton() {
+function attachWandMenuButtons() {
     const wandMenu = document.getElementById('extensionsMenu');
-    if (!wandMenu || document.getElementById('sm_wand_item')) return;
-    const item = document.createElement('div');
-    item.id = 'sm_wand_item';
-    item.className = 'list-group-item flex-container flexGap5 interactable';
-    item.innerHTML = '<div class="fa-solid fa-brain extensionsMenuExtensionButton"></div><span>Sillymory: Обновить память чата</span>';
-    item.addEventListener('click', () => triggerBackgroundCurator({ forceRun: true }));
-    wandMenu.appendChild(item);
+    if (!wandMenu) return;
+
+    if (!document.getElementById('sm_wand_studio')) {
+        const studioItem = document.createElement('div');
+        studioItem.id = 'sm_wand_studio';
+        studioItem.className = 'list-group-item flex-container flexGap5 interactable';
+        studioItem.innerHTML = '<div class="fa-solid fa-diagram-project extensionsMenuExtensionButton"></div><span>Sillymory: Студия памяти (.md)</span>';
+        studioItem.addEventListener('click', () => openMemoryStudioModal());
+        wandMenu.appendChild(studioItem);
+    }
+
+    if (!document.getElementById('sm_wand_item')) {
+        const item = document.createElement('div');
+        item.id = 'sm_wand_item';
+        item.className = 'list-group-item flex-container flexGap5 interactable';
+        item.innerHTML = '<div class="fa-solid fa-brain extensionsMenuExtensionButton"></div><span>Sillymory: Обновить память чата</span>';
+        item.addEventListener('click', () => triggerBackgroundCurator({ forceRun: true }));
+        wandMenu.appendChild(item);
+    }
+
+    if (!document.getElementById('sm_wand_unhide')) {
+        const unhideItem = document.createElement('div');
+        unhideItem.id = 'sm_wand_unhide';
+        unhideItem.className = 'list-group-item flex-container flexGap5 interactable';
+        unhideItem.innerHTML = '<div class="fa-solid fa-rotate-left extensionsMenuExtensionButton"></div><span>Sillymory: Откатить последний авто-хайд</span>';
+        unhideItem.addEventListener('click', () => triggerUnhideRollback('last'));
+        wandMenu.appendChild(unhideItem);
+    }
 }
 
 // Boot inside SillyTavern browser UI (no-op when imported inside Node unit tests)
@@ -800,17 +1542,21 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && globalTh
             }
 
             bindControls();
-            attachWandMenuButton();
+            attachWandMenuButtons();
             await refreshVaultUi();
 
             if (ctx?.eventSource && ctx?.event_types) {
                 ctx.eventSource.on(ctx.event_types.CHAT_CHANGED, () => {
                     setPromptInjection('', getSettings());
+                    lastInjectedBlocks = [];
                     refreshVaultUi();
                 });
                 ctx.eventSource.on(ctx.event_types.MESSAGE_RECEIVED, () => {
                     triggerBackgroundCurator({ forceRun: false });
                 });
+                if (ctx.event_types.MESSAGE_SENT) {
+                    ctx.eventSource.on(ctx.event_types.MESSAGE_SENT, () => refreshContextMeterUi());
+                }
             }
             console.log(`[Sillymory] Loaded (${EXTENSION_FOLDER})`);
         } catch (err) {

@@ -375,7 +375,7 @@ export function parseMarkdownDocument(rawMarkdown, fileName = 'memory.md') {
         title,
         hooks: normalizeStringList(meta.hooks),
         links: mergedLinks,
-        kind: isNavOnly ? 'index' : (meta.kind || 'memory'),
+        kind: isNavOnly ? 'index' : (meta.kind === 'anchor' ? 'anchor' : (meta.kind || 'memory')),
     };
 
     return {
@@ -407,7 +407,11 @@ export function serializeMarkdownDocument(doc) {
     ]);
     const links = normalizeStringList([...(doc?.meta?.links || []), ...blockLinks]);
     const archived = Boolean(doc?.meta?.archived);
-    const kind = doc?.meta?.kind === 'index' ? 'index' : 'memory';
+    const kind = doc?.meta?.kind === 'index'
+        ? 'index'
+        : doc?.meta?.kind === 'anchor'
+            ? 'anchor'
+            : 'memory';
 
     const fmLines = [
         '---',

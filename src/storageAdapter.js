@@ -28,7 +28,13 @@ export class HybridMemoryStore {
         this.getRequestHeaders = env.getRequestHeaders || (() => ({ 'Content-Type': 'application/json' }));
         this.getBrowserBag = env.getBrowserBag || (() => this._memFallback);
         this.saveBrowserBag = env.saveBrowserBag || (() => {});
-        this._memFallback = { files: {}, vectors: { modelSignature: '', vectors: {} }, journal: [], guard: {} };
+        this._memFallback = {
+            files: {},
+            vectors: { modelSignature: '', vectors: {} },
+            journal: [],
+            guard: {},
+            hideState: { evacuatedUpTo: -1, batches: [] },
+        };
         this.pluginAvailable = null; // null = unknown, true = disk plugin active, false = browser fallback
         this.storagePathHint = '';
     }
@@ -117,6 +123,7 @@ export class HybridMemoryStore {
                 vectorCache: { modelSignature: '', vectors: {} },
                 journal: [],
                 guardState: { lockMap: {}, recentLineages: [] },
+                hideState: { evacuatedUpTo: -1, batches: [] },
             };
         }
         if (await this.probePlugin()) {
@@ -125,6 +132,7 @@ export class HybridMemoryStore {
                 vectorCache: data.vectorCache || { modelSignature: '', vectors: {} },
                 journal: Array.isArray(data.journal) ? data.journal : [],
                 guardState: data.guardState || { lockMap: {}, recentLineages: [] },
+                hideState: data.hideState || { evacuatedUpTo: -1, batches: [] },
             };
         }
         const bag = this._ensureBag(scope, scopeId);
@@ -132,10 +140,11 @@ export class HybridMemoryStore {
             vectorCache: bag.vectors || { modelSignature: '', vectors: {} },
             journal: Array.isArray(bag.journal) ? bag.journal : [],
             guardState: bag.guard || { lockMap: {}, recentLineages: [] },
+            hideState: bag.hideState || { evacuatedUpTo: -1, batches: [] },
         };
     }
 
-    async saveState(scope, scopeId, { vectorCache, journal, guardState }) {
+    async saveState(scope, scopeId, { vectorCache, journal, guardState, hideState }) {
         if (!scopeId) return;
         if (await this.probePlugin()) {
             await this._pluginPost('/state-write', {
@@ -144,6 +153,7 @@ export class HybridMemoryStore {
                 ...(vectorCache !== undefined ? { vectorCache } : {}),
                 ...(journal !== undefined ? { journal } : {}),
                 ...(guardState !== undefined ? { guardState } : {}),
+                ...(hideState !== undefined ? { hideState } : {}),
             });
             return;
         }
@@ -151,6 +161,7 @@ export class HybridMemoryStore {
         if (vectorCache !== undefined) bag.vectors = vectorCache;
         if (journal !== undefined) bag.journal = journal;
         if (guardState !== undefined) bag.guard = guardState;
+        if (hideState !== undefined) bag.hideState = hideState;
         this.saveBrowserBag(scope);
     }
 
@@ -180,6 +191,7 @@ export class HybridMemoryStore {
         if (!bag.vectors || typeof bag.vectors !== 'object') bag.vectors = { modelSignature: '', vectors: {} };
         if (!Array.isArray(bag.journal)) bag.journal = [];
         if (!bag.guard || typeof bag.guard !== 'object') bag.guard = { lockMap: {}, recentLineages: [] };
+        if (!bag.hideState || typeof bag.hideState !== 'object') bag.hideState = { evacuatedUpTo: -1, batches: [] };
         return bag;
     }
 }

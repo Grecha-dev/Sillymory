@@ -1,256 +1,409 @@
 <div id="sillymory_settings" class="sillymory-panel">
     <div class="inline-drawer">
-        <div class="inline-drawer-toggle inline-drawer-header">
-            <b>🧠 Sillymory — Hybrid MD + Decision + Embedding Memory</b>
+        <div class="inline-drawer-toggle inline-drawer-header sm-drawer-header">
+            <div class="sm-brand-row">
+                <span class="sm-brand-orb"><i class="fa-solid fa-brain"></i></span>
+                <b>Sillymory</b>
+                <span class="sm-brand-sub">MD · Decision-2 · Embeddings</span>
+            </div>
             <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
         </div>
-        <div class="inline-drawer-content">
-            <div class="sm-status-bar">
-                <label class="checkbox_label" title="Включить или выключить Sillymory">
-                    <input id="sm_enabled" type="checkbox" />
-                    <span><b>Включено</b></span>
-                </label>
-                <span id="sm_storage_badge" class="sm-badge">проверка…</span>
-                <span id="sm_stats_badge" class="sm-badge sm-badge-muted">0 файлов · 0 блоков</span>
-            </div>
 
-            <!-- SCOPE & INJECTION -->
-            <div class="sm-card">
-                <div class="sm-card-title"><i class="fa-solid fa-layer-group"></i> Область памяти (Scope) и инъекция</div>
-                <div class="sm-grid-2">
-                    <label>
-                        <span>Режим связывания чатов</span>
-                        <select id="sm_scope_mode" class="text_pole">
-                            <option value="chat">Только текущий чат (каждый чат с чистого листа)</option>
-                            <option value="both">Гибрид: текущий чат + общий лор персонажа</option>
-                            <option value="character">Общая память персонажа на все чаты</option>
-                        </select>
+        <div class="inline-drawer-content sm-shell">
+            <!-- HERO STATUS & LIVE CONTEXT METER -->
+            <div class="sm-hero">
+                <div class="sm-hero-top">
+                    <label class="sm-switch-pill" title="Включить или выключить Sillymory">
+                        <input id="sm_enabled" type="checkbox" />
+                        <span class="sm-switch-dot"></span>
+                        <b>Активно</b>
                     </label>
-                    <label>
-                        <span>Куда авто-записывать новые события</span>
-                        <select id="sm_write_scope" class="text_pole">
-                            <option value="chat">В папку текущего чата</option>
-                            <option value="character">В общую папку персонажа</option>
-                        </select>
-                    </label>
-                    <label>
-                        <span>Глубина инъекции (depth в истории чата)</span>
-                        <input id="sm_inject_depth" type="number" min="0" max="30" class="text_pole" />
-                    </label>
-                    <label>
-                        <span>Роль инъекции</span>
-                        <select id="sm_inject_role" class="text_pole">
-                            <option value="system">System</option>
-                            <option value="user">User</option>
-                        </select>
-                    </label>
-                </div>
-                <label class="checkbox_label sm-mt-4">
-                    <input id="sm_use_server_proxy" type="checkbox" />
-                    <span>Проксировать запросы к API через серверный плагин Таверны (обход CORS, если плагин активен)</span>
-                </label>
-            </div>
 
-            <!-- 3 MODEL SLOTS -->
-            <div class="sm-card">
-                <div class="sm-card-title"><i class="fa-solid fa-scale-balanced"></i> Слот 1: Decision Gate (Gemini Decision 2)</div>
-                <div class="sm-grid-2">
-                    <label>
-                        <span>Протокол подключения</span>
-                        <select id="sm_dec_protocol" class="text_pole">
-                            <option value="openai_decisions">OpenAI-совместимый (/v1/decisions)</option>
-                            <option value="google_decisions">Google Native (/v1beta/decisions)</option>
-                            <option value="openai_chat">Chat Completions JSON (фолбэк для обычных LLM)</option>
-                        </select>
-                    </label>
-                    <label>
-                        <span>Модель Decision</span>
-                        <input id="sm_dec_model" type="text" class="text_pole" placeholder="gemini-decision-2" />
-                    </label>
-                    <label>
-                        <span>Base URL (твой прокси или Google API)</span>
-                        <input id="sm_dec_url" type="text" class="text_pole" placeholder="http://127.0.0.1:8000/v1" />
-                    </label>
-                    <label>
-                        <span>API Key (оставь пустым, если вшит в прокси)</span>
-                        <input id="sm_dec_key" type="password" class="text_pole" placeholder="sk-..." />
-                    </label>
-                </div>
-                <div class="sm-row-actions">
-                    <label class="checkbox_label">
-                        <input id="sm_dec_enabled" type="checkbox" />
-                        <span>Фильтровать кандидатов через Decision</span>
-                    </label>
-                    <button id="sm_dec_test" class="menu_button sm-btn-sm" type="button">
-                        <i class="fa-solid fa-plug-circle-check"></i> Проверить Decision
-                    </button>
-                </div>
-            </div>
-
-            <div class="sm-card">
-                <div class="sm-card-title"><i class="fa-solid fa-compass"></i> Слот 2: Embeddings (Семантический поиск)</div>
-                <div class="sm-grid-2">
-                    <label>
-                        <span>Протокол подключения</span>
-                        <select id="sm_emb_protocol" class="text_pole">
-                            <option value="openai_embeddings">OpenAI-совместимый (/v1/embeddings)</option>
-                            <option value="google_embeddings">Google Native (:embedContent)</option>
-                        </select>
-                    </label>
-                    <label>
-                        <span>Модель эмбеддингов</span>
-                        <input id="sm_emb_model" type="text" class="text_pole" placeholder="gemini-embedding-2" />
-                    </label>
-                    <label>
-                        <span>Base URL</span>
-                        <input id="sm_emb_url" type="text" class="text_pole" placeholder="http://127.0.0.1:8000/v1" />
-                    </label>
-                    <label>
-                        <span>API Key (опционально)</span>
-                        <input id="sm_emb_key" type="password" class="text_pole" placeholder="sk-..." />
-                    </label>
-                    <label>
-                        <span>Размерность вектора (0 = дефолт модели, рек. 768)</span>
-                        <input id="sm_emb_dim" type="number" min="0" max="4096" step="64" class="text_pole" />
-                    </label>
-                </div>
-                <div class="sm-row-actions">
-                    <label class="checkbox_label">
-                        <input id="sm_emb_enabled" type="checkbox" />
-                        <span>Включить семантический поиск эмбеддингами</span>
-                    </label>
-                    <button id="sm_emb_test" class="menu_button sm-btn-sm" type="button">
-                        <i class="fa-solid fa-plug-circle-check"></i> Проверить Embeddings
-                    </button>
-                </div>
-            </div>
-
-            <div class="sm-card">
-                <div class="sm-card-title"><i class="fa-solid fa-pen-nib"></i> Слот 3: Архивариус (CREATE / UPDATE / SPLIT / MERGE)</div>
-                <div class="sm-grid-2">
-                    <label>
-                        <span>Протокол подключения</span>
-                        <select id="sm_arc_protocol" class="text_pole">
-                            <option value="openai_chat">OpenAI-совместимый (/v1/chat/completions)</option>
-                            <option value="google_generate">Google Native (:generateContent)</option>
-                            <option value="st_quiet">Текущее подключение SillyTavern</option>
-                        </select>
-                    </label>
-                    <label>
-                        <span>Модель архивариуса</span>
-                        <input id="sm_arc_model" type="text" class="text_pole" placeholder="gemini-helium / gemini-3.5-flash-lite" />
-                    </label>
-                    <label>
-                        <span>Base URL</span>
-                        <input id="sm_arc_url" type="text" class="text_pole" placeholder="http://127.0.0.1:8000/v1" />
-                    </label>
-                    <label>
-                        <span>API Key (опционально)</span>
-                        <input id="sm_arc_key" type="password" class="text_pole" placeholder="sk-..." />
-                    </label>
-                </div>
-                <div class="sm-row-actions">
-                    <label class="checkbox_label">
-                        <input id="sm_auto_curate" type="checkbox" />
-                        <span>Авто-куратор памяти (фоновая запись и самоорганизация по отмашке Decision)</span>
-                    </label>
-                    <button id="sm_curate_now" class="menu_button sm-btn-sm" type="button">
-                        <i class="fa-solid fa-wand-magic-sparkles"></i> Обновить память сейчас
-                    </button>
-                </div>
-            </div>
-
-            <!-- RETRIEVAL & ORGANIZER TUNING -->
-            <div class="sm-card">
-                <div class="sm-card-title"><i class="fa-solid fa-sliders"></i> Тонкая настройка гибрида (Хуки + Top-K + Cooldown + SPLIT)</div>
-                <div class="sm-grid-3">
-                    <label title="Сколько последних сообщений чата анализировать для поиска">
-                        <span>Окно сцены (сообщ.)</span>
-                        <input id="sm_recent_msgs" type="number" min="1" max="15" class="text_pole" />
-                    </label>
-                    <label title="Сколько лучших кандидатов по смыслу брать из эмбеддингов (Top-K)">
-                        <span>Top-K кандидатов</span>
-                        <input id="sm_top_k" type="number" min="1" max="30" class="text_pole" />
-                    </label>
-                    <label title="Максимум блоков памяти, подгружаемых в 1 генерацию">
-                        <span>Макс. блоков за ход</span>
-                        <input id="sm_max_injected" type="number" min="1" max="20" class="text_pole" />
-                    </label>
-                    <label title="Порог вероятности Decision (0..1) для инъекции в сцену">
-                        <span>Порог Decision (0–1)</span>
-                        <input id="sm_dec_threshold" type="number" min="0.05" max="0.99" step="0.05" class="text_pole" />
-                    </label>
-                    <label title="Если сходство эмбеддинга выше этого порога — впрыскивать сразу без вызова Decision">
-                        <span>Авто-инжект без Decision</span>
-                        <input id="sm_auto_inject_score" type="number" min="0.5" max="1.0" step="0.02" class="text_pole" />
-                    </label>
-                    <label title="Не подгружать один и тот же блок повторно N ходов подряд">
-                        <span>Cooldown (ходов)</span>
-                        <input id="sm_cooldown_turns" type="number" min="0" max="30" class="text_pole" />
-                    </label>
-                    <label title="Каждые сколько сообщений Decision проверяет, надо ли записать факт или организовать файлы">
-                        <span>Шаг авто-куратора</span>
-                        <input id="sm_check_every" type="number" min="1" max="30" class="text_pole" />
-                    </label>
-                    <label title="Минимальное число блоков в файле, чтобы разрешить SPLIT">
-                        <span>Мин. блоков для SPLIT</span>
-                        <input id="sm_min_split_blocks" type="number" min="3" max="40" class="text_pole" />
-                    </label>
-                    <label title="Лимит символов памяти на одну инъекцию">
-                        <span>Лимит симв. инъекции</span>
-                        <input id="sm_max_chars" type="number" min="500" max="32000" step="500" class="text_pole" />
-                    </label>
-                </div>
-                <div class="sm-row-checks">
-                    <label class="checkbox_label">
-                        <input id="sm_enable_hooks" type="checkbox" />
-                        <span>Хуки (имена, предметы, склонения)</span>
-                    </label>
-                    <label class="checkbox_label">
-                        <input id="sm_follow_links" type="checkbox" />
-                        <span>Переходить по [[wiki-ссылкам]]</span>
-                    </label>
-                </div>
-            </div>
-
-            <!-- OBSIDIAN MD VAULT EXPLORER & UNDO -->
-            <div class="sm-card">
-                <div class="sm-card-title">
-                    <span><i class="fa-solid fa-folder-tree"></i> Файлы памяти (.md) и Журнал откатов (Undo)</span>
-                    <div class="sm-inline-btns">
-                        <select id="sm_editor_scope" class="text_pole sm-select-compact">
-                            <option value="chat">Папка чата</option>
-                            <option value="character">Папка персонажа</option>
-                        </select>
-                        <button id="sm_undo_btn" class="menu_button sm-btn-sm" type="button" title="Откатить последнюю операцию (SPLIT/MERGE/UPDATE/CREATE)">
-                            <i class="fa-solid fa-rotate-left"></i> Undo
+                    <div class="sm-badges-wrap">
+                        <span id="sm_storage_badge" class="sm-badge">проверка…</span>
+                        <span id="sm_stats_badge" class="sm-badge sm-badge-violet">0 файлов · 0 блоков</span>
+                        <button id="sm_open_studio_btn" class="sm-studio-cta" type="button" title="Открыть полноэкранную Obsidian-студию памяти">
+                            <i class="fa-solid fa-diagram-project"></i> Студия памяти
                         </button>
-                        <button id="sm_export_btn" class="menu_button sm-btn-sm" type="button" title="Скачать все .md файлы JSON-архивом">
-                            <i class="fa-solid fa-download"></i>
-                        </button>
-                        <button id="sm_import_btn" class="menu_button sm-btn-sm" type="button" title="Импортировать .md или JSON">
-                            <i class="fa-solid fa-upload"></i>
-                        </button>
-                        <input id="sm_import_input" type="file" accept=".md,.json" multiple style="display:none" />
                     </div>
                 </div>
 
-                <div class="sm-vault-controls">
-                    <select id="sm_file_select" class="text_pole"></select>
-                    <button id="sm_new_file_btn" class="menu_button sm-btn-sm" type="button" title="Создать новый .md файл">
-                        <i class="fa-solid fa-plus"></i> Новый
-                    </button>
-                    <button id="sm_save_file_btn" class="menu_button sm-btn-sm" type="button" title="Сохранить изменения и назначить стабильные ID блокам">
-                        <i class="fa-solid fa-floppy-disk"></i> Сохранить
-                    </button>
-                    <button id="sm_delete_file_btn" class="menu_button sm-btn-sm" type="button" title="Удалить выбранный .md файл">
-                        <i class="fa-solid fa-trash"></i>
-                    </button>
+                <!-- LIVE CONTEXT GAUGE -->
+                <div class="sm-ctx-meter">
+                    <div class="sm-ctx-labels">
+                        <span id="sm_ctx_summary"><i class="fa-solid fa-gauge-high"></i> Контекст: 0 / 81 920 ток. (0%)</span>
+                        <span id="sm_ctx_hidden_pill" class="sm-ctx-hidden-tag">Скрыто (/hide): 0 сообщ.</span>
+                    </div>
+                    <div class="sm-ctx-track">
+                        <div id="sm_ctx_fill" class="sm-ctx-fill" style="width: 0%"></div>
+                        <div id="sm_ctx_marker" class="sm-ctx-marker" style="left: 80%" title="Порог авто-скрытия (Auto-Hide)"></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- SEGMENTED TABS -->
+            <div class="sm-tabs" role="tablist">
+                <button class="sm-tab active" data-sm-tab="overview" type="button">
+                    <i class="fa-solid fa-bolt"></i> Контекст &amp; Авто-Хайд
+                </button>
+                <button class="sm-tab" data-sm-tab="models" type="button">
+                    <i class="fa-solid fa-plug"></i> Модели (3 слота)
+                </button>
+                <button class="sm-tab" data-sm-tab="tuning" type="button">
+                    <i class="fa-solid fa-sliders"></i> Гибрид &amp; Радар
+                </button>
+                <button class="sm-tab" data-sm-tab="vault" type="button">
+                    <i class="fa-solid fa-book-bookmark"></i> База (.md)
+                </button>
+            </div>
+
+            <!-- ==================== TAB 1: CONTEXT, SCOPE & AUTO-HIDE ==================== -->
+            <div class="sm-tab-pane active" data-sm-pane="overview">
+                <div class="sm-card">
+                    <div class="sm-card-title">
+                        <span><i class="fa-solid fa-eye-slash"></i> Авто-скрытие старых сообщений (/hide без потери памяти)</span>
+                        <label class="checkbox_label">
+                            <input id="sm_autohide_enabled" type="checkbox" />
+                            <span><b>Авто-Хайд включён</b></span>
+                        </label>
+                    </div>
+                    <p class="sm-hint">
+                        При достижении порога Sillymory <b>сначала эвакуирует</b> все необработанные реплики в тематические <code>.md</code> блоки + обновляет компактный якорь текущей сцены (<code>_story_state.md</code>), и только после этого скрывает старый хвост штатным <code>/hide</code> Таверны (сообщения сереют в чате, их можно читать глазами и откатить в 1 клик).
+                    </p>
+
+                    <div class="sm-grid-3">
+                        <label>
+                            <span>Режим порога</span>
+                            <select id="sm_autohide_mode" class="text_pole">
+                                <option value="percent">% от макс. контекста</option>
+                                <option value="tokens">Фиксированные токены</option>
+                            </select>
+                        </label>
+                        <label title="Срабатывать при заполнении X% активного контекста">
+                            <span>Порог (% контекста)</span>
+                            <input id="sm_autohide_percent" type="number" min="20" max="98" class="text_pole" />
+                        </label>
+                        <label title="Срабатывать при достижении X токенов (если выбран режим фиксированных токенов)">
+                            <span>Порог (в токенах)</span>
+                            <input id="sm_autohide_tokens" type="number" min="2000" max="2000000" step="1000" class="text_pole" />
+                        </label>
+                        <label title="Сколько последних видимых сообщений ВСЕГДА оставлять живыми в чате">
+                            <span>Живой хвост (сообщ.)</span>
+                            <input id="sm_autohide_tail" type="number" min="4" max="200" class="text_pole" />
+                        </label>
+                        <label title="До какой доли от порога освобождать место за один проход (например, 0.74 = 74%), чтобы не хайдить каждый ход">
+                            <span>Цель после сжатия (0.4–0.9)</span>
+                            <input id="sm_autohide_ratio" type="number" min="0.35" max="0.95" step="0.05" class="text_pole" />
+                        </label>
+                        <label title="Использовать, если Таверна не отдала лимит контекста активного пресета">
+                            <span>Фолбэк макс. контекста</span>
+                            <input id="sm_autohide_maxctx" type="number" min="4096" max="2000000" step="1024" class="text_pole" />
+                        </label>
+                    </div>
+
+                    <div class="sm-row-checks">
+                        <label class="checkbox_label">
+                            <input id="sm_autohide_keep_first" type="checkbox" />
+                            <span>Не скрывать сообщение #0 (приветствие)</span>
+                        </label>
+                        <label class="checkbox_label" title="Если Decision-2 задетектил конец сцены / таймскип на >=90% порога — аккуратно подрезать на границе сцены">
+                            <input id="sm_autohide_scene_sync" type="checkbox" />
+                            <span>Подрезать на границах сцен (по радару Decision-2)</span>
+                        </label>
+                        <label class="checkbox_label" title="Автоматически подкладывать компактный якорь текущей локации/цели (_story_state.md), когда в чате есть скрытые сообщения">
+                            <input id="sm_inject_anchor" type="checkbox" />
+                            <span>Якорь сцены (<code>_story_state.md</code>)</span>
+                        </label>
+                    </div>
+
+                    <div class="sm-action-strip">
+                        <button id="sm_hide_now_btn" class="menu_button sm-btn-sm sm-btn-accent" type="button" title="Эвакуировать старые факты в .md и скрыть старые сообщения до целевого бюджета">
+                            <i class="fa-solid fa-compress"></i> Эвакуировать и скрыть сейчас
+                        </button>
+                        <button id="sm_unhide_last_btn" class="menu_button sm-btn-sm" type="button" title="Вернуть последнюю пачку скрытых сообщений (Unhide Last)">
+                            <i class="fa-solid fa-rotate-left"></i> Вернуть последний хайд
+                        </button>
+                        <button id="sm_unhide_all_btn" class="menu_button sm-btn-sm" type="button" title="Раскрыть все скрытые сообщения в чате (/unhide all)">
+                            <i class="fa-solid fa-eye"></i> Раскрыть всё
+                        </button>
+                    </div>
                 </div>
 
-                <textarea id="sm_file_editor" class="text_pole sm-editor" rows="10" placeholder="Выбери или создай .md файл памяти. Можно писать обычный Markdown — Sillymory сам разобьёт абзацы/секции на блоки со стабильными ID, хуками и [[ссылками]]."></textarea>
+                <!-- SCOPE & INJECTION -->
+                <div class="sm-card">
+                    <div class="sm-card-title">
+                        <span><i class="fa-solid fa-layer-group"></i> Область памяти (Scope) и точка инъекции</span>
+                    </div>
+                    <div class="sm-grid-2">
+                        <label>
+                            <span>Режим связывания чатов</span>
+                            <select id="sm_scope_mode" class="text_pole">
+                                <option value="chat">Только текущий чат (чистый лист)</option>
+                                <option value="both">Гибрид: чат + общий лор персонажа</option>
+                                <option value="character">Общая память персонажа на все чаты</option>
+                            </select>
+                        </label>
+                        <label>
+                            <span>Куда авто-записывать события</span>
+                            <select id="sm_write_scope" class="text_pole">
+                                <option value="chat">В папку текущего чата</option>
+                                <option value="character">В общую папку персонажа</option>
+                            </select>
+                        </label>
+                        <label>
+                            <span>Глубина инъекции (depth в чате)</span>
+                            <input id="sm_inject_depth" type="number" min="0" max="30" class="text_pole" />
+                        </label>
+                        <label>
+                            <span>Роль инъекции</span>
+                            <select id="sm_inject_role" class="text_pole">
+                                <option value="system">System</option>
+                                <option value="user">User</option>
+                            </select>
+                        </label>
+                    </div>
+                    <div class="sm-row-actions">
+                        <label class="checkbox_label">
+                            <input id="sm_use_server_proxy" type="checkbox" />
+                            <span>Проксировать API через серверный плагин (обход CORS)</span>
+                        </label>
+                        <button id="sm_curate_now" class="menu_button sm-btn-sm sm-btn-accent" type="button">
+                            <i class="fa-solid fa-wand-magic-sparkles"></i> Обновить память сейчас
+                        </button>
+                    </div>
+                </div>
 
-                <div id="sm_last_trace" class="sm-trace-box">Лог последнего хода: ожидает генерации…</div>
+                <!-- RADAR & TRACE TELEMETRY -->
+                <div class="sm-card">
+                    <div class="sm-card-title">
+                        <span><i class="fa-solid fa-satellite-dish"></i> Телеметрия хода и 5-детекторный радар Decision-2</span>
+                    </div>
+                    <div id="sm_radar_pills" class="sm-radar-grid">
+                        <span class="sm-radar-chip" data-det="plotEvent">Сюжет: —</span>
+                        <span class="sm-radar-chip" data-det="charReveal">Персонаж/Лор: —</span>
+                        <span class="sm-radar-chip" data-det="stateShift">Сдвиг/Предметы: —</span>
+                        <span class="sm-radar-chip" data-det="sceneEnded">Конец сцены: —</span>
+                        <span class="sm-radar-chip" data-det="alreadyKnown">Анти-дубль: —</span>
+                    </div>
+                    <div id="sm_last_trace" class="sm-trace-box">Лог последнего хода: ожидает генерации…</div>
+                </div>
+            </div>
+
+            <!-- ==================== TAB 2: 3 MODEL SLOTS ==================== -->
+            <div class="sm-tab-pane" data-sm-pane="models">
+                <div class="sm-card">
+                    <div class="sm-card-title">
+                        <span><i class="fa-solid fa-scale-balanced"></i> Слот 1: Decision Gate (Gemini Decision 2)</span>
+                        <button id="sm_dec_test" class="menu_button sm-btn-sm sm-btn-accent" type="button">
+                            <i class="fa-solid fa-plug-circle-check"></i> Проверить
+                        </button>
+                    </div>
+                    <div class="sm-grid-2">
+                        <label>
+                            <span>Протокол подключения</span>
+                            <select id="sm_dec_protocol" class="text_pole">
+                                <option value="openai_decisions">OpenAI-совместимый (/v1/decisions)</option>
+                                <option value="google_decisions">Google Native (/v1beta/decisions)</option>
+                                <option value="openai_chat">Chat Completions JSON (фолбэк LLM)</option>
+                            </select>
+                        </label>
+                        <label>
+                            <span>Модель Decision</span>
+                            <input id="sm_dec_model" type="text" class="text_pole" placeholder="gemini-decision-2" />
+                        </label>
+                        <label>
+                            <span>Base URL (прокси или API)</span>
+                            <input id="sm_dec_url" type="text" class="text_pole" placeholder="http://127.0.0.1:8000/v1" />
+                        </label>
+                        <label>
+                            <span>API Key (пусто, если вшит в прокси)</span>
+                            <input id="sm_dec_key" type="password" class="text_pole" placeholder="sk-..." />
+                        </label>
+                    </div>
+                    <label class="checkbox_label sm-mt-4">
+                        <input id="sm_dec_enabled" type="checkbox" />
+                        <span>Включить фильтрацию кандидатов и 5-детекторный радар важности через Decision-2</span>
+                    </label>
+                </div>
+
+                <div class="sm-card">
+                    <div class="sm-card-title">
+                        <span><i class="fa-solid fa-compass"></i> Слот 2: Embeddings (Семантический поиск)</span>
+                        <button id="sm_emb_test" class="menu_button sm-btn-sm sm-btn-accent" type="button">
+                            <i class="fa-solid fa-plug-circle-check"></i> Проверить
+                        </button>
+                    </div>
+                    <div class="sm-grid-2">
+                        <label>
+                            <span>Протокол подключения</span>
+                            <select id="sm_emb_protocol" class="text_pole">
+                                <option value="openai_embeddings">OpenAI-совместимый (/v1/embeddings)</option>
+                                <option value="google_embeddings">Google Native (:embedContent)</option>
+                            </select>
+                        </label>
+                        <label>
+                            <span>Модель эмбеддингов</span>
+                            <input id="sm_emb_model" type="text" class="text_pole" placeholder="gemini-embedding-2" />
+                        </label>
+                        <label>
+                            <span>Base URL</span>
+                            <input id="sm_emb_url" type="text" class="text_pole" placeholder="http://127.0.0.1:8000/v1" />
+                        </label>
+                        <label>
+                            <span>API Key (опционально)</span>
+                            <input id="sm_emb_key" type="password" class="text_pole" placeholder="sk-..." />
+                        </label>
+                        <label>
+                            <span>Размерность вектора (рек. 768, 0 = авто)</span>
+                            <input id="sm_emb_dim" type="number" min="0" max="4096" step="64" class="text_pole" />
+                        </label>
+                    </div>
+                    <label class="checkbox_label sm-mt-4">
+                        <input id="sm_emb_enabled" type="checkbox" />
+                        <span>Включить семантический Top-K поиск с хэш-кэшированием блоков</span>
+                    </label>
+                </div>
+
+                <div class="sm-card">
+                    <div class="sm-card-title">
+                        <span><i class="fa-solid fa-pen-nib"></i> Слот 3: Архивариус (CREATE / UPDATE / SPLIT / MERGE)</span>
+                    </div>
+                    <div class="sm-grid-2">
+                        <label>
+                            <span>Протокол подключения</span>
+                            <select id="sm_arc_protocol" class="text_pole">
+                                <option value="openai_chat">OpenAI-совместимый (/v1/chat/completions)</option>
+                                <option value="google_generate">Google Native (:generateContent)</option>
+                                <option value="st_quiet">Текущее подключение SillyTavern</option>
+                            </select>
+                        </label>
+                        <label>
+                            <span>Модель архивариуса</span>
+                            <input id="sm_arc_model" type="text" class="text_pole" placeholder="gemini-helium / gemini-3.5-flash-lite" />
+                        </label>
+                        <label>
+                            <span>Base URL</span>
+                            <input id="sm_arc_url" type="text" class="text_pole" placeholder="http://127.0.0.1:8000/v1" />
+                        </label>
+                        <label>
+                            <span>API Key (опционально)</span>
+                            <input id="sm_arc_key" type="password" class="text_pole" placeholder="sk-..." />
+                        </label>
+                    </div>
+                    <label class="checkbox_label sm-mt-4">
+                        <input id="sm_auto_curate" type="checkbox" />
+                        <span>Фоновый авто-куратор памяти (запускается по срабатыванию радара Decision-2)</span>
+                    </label>
+                </div>
+            </div>
+
+            <!-- ==================== TAB 3: RETRIEVAL & RADAR TUNING ==================== -->
+            <div class="sm-tab-pane" data-sm-pane="tuning">
+                <div class="sm-card">
+                    <div class="sm-card-title">
+                        <span><i class="fa-solid fa-magnifying-glass-chart"></i> Поиск и инъекция (Pre-Generation)</span>
+                    </div>
+                    <div class="sm-grid-3">
+                        <label title="Сколько последних сообщений чата анализировать для поиска">
+                            <span>Окно сцены (сообщ.)</span>
+                            <input id="sm_recent_msgs" type="number" min="1" max="15" class="text_pole" />
+                        </label>
+                        <label title="Сколько лучших кандидатов по смыслу брать из эмбеддингов (Top-K)">
+                            <span>Top-K эмбеддингов</span>
+                            <input id="sm_top_k" type="number" min="1" max="30" class="text_pole" />
+                        </label>
+                        <label title="Максимум блоков памяти, подгружаемых в 1 генерацию">
+                            <span>Макс. блоков за ход</span>
+                            <input id="sm_max_injected" type="number" min="1" max="20" class="text_pole" />
+                        </label>
+                        <label title="Порог вероятности Decision (0..1) для допуска воспоминания в сцену">
+                            <span>Порог Decision поиска</span>
+                            <input id="sm_dec_threshold" type="number" min="0.05" max="0.99" step="0.05" class="text_pole" />
+                        </label>
+                        <label title="Если сходство эмбеддинга выше этого порога — впрыскивать сразу без вызова Decision">
+                            <span>Байпас без Decision</span>
+                            <input id="sm_auto_inject_score" type="number" min="0.5" max="1.0" step="0.02" class="text_pole" />
+                        </label>
+                        <label title="Не подгружать один и тот же блок повторно N ходов подряд">
+                            <span>Cooldown (ходов)</span>
+                            <input id="sm_cooldown_turns" type="number" min="0" max="30" class="text_pole" />
+                        </label>
+                        <label title="Лимит символов памяти на одну инъекцию">
+                            <span>Бюджет инъекции (симв.)</span>
+                            <input id="sm_max_chars" type="number" min="500" max="32000" step="500" class="text_pole" />
+                        </label>
+                    </div>
+                    <div class="sm-row-checks">
+                        <label class="checkbox_label">
+                            <input id="sm_enable_hooks" type="checkbox" />
+                            <span>Хуки с русскими склонениями</span>
+                        </label>
+                        <label class="checkbox_label">
+                            <input id="sm_follow_links" type="checkbox" />
+                            <span>1-шаговое расширение по <code>[[wiki-ссылкам]]</code></span>
+                        </label>
+                    </div>
+                </div>
+
+                <div class="sm-card">
+                    <div class="sm-card-title">
+                        <span><i class="fa-solid fa-sitemap"></i> Самоорганизация (Auto-Obsidian &amp; Радар важности)</span>
+                    </div>
+                    <div class="sm-grid-3">
+                        <label title="Каждые сколько сообщений Decision-2 проверяет 5 детекторов важности">
+                            <span>Шаг радара (сообщ.)</span>
+                            <input id="sm_check_every" type="number" min="1" max="30" class="text_pole" />
+                        </label>
+                        <label title="Порог вероятности любого из 4 детекторов важности (сюжет/персонаж/сдвиг/конец сцены) для запуска Архивариуса">
+                            <span>Порог записи радара</span>
+                            <input id="sm_write_threshold" type="number" min="0.1" max="0.99" step="0.05" class="text_pole" />
+                        </label>
+                        <label title="Минимальное число блоков в файле, чтобы разрешить SPLIT на подтемы">
+                            <span>Мин. блоков для SPLIT</span>
+                            <input id="sm_min_split_blocks" type="number" min="3" max="40" class="text_pole" />
+                        </label>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ==================== TAB 4: QUICK VAULT & UNDO ==================== -->
+            <div class="sm-tab-pane" data-sm-pane="vault">
+                <div class="sm-card">
+                    <div class="sm-card-title">
+                        <span><i class="fa-solid fa-folder-tree"></i> Быстрый редактор (.md)</span>
+                        <div class="sm-inline-btns">
+                            <select id="sm_editor_scope" class="text_pole sm-select-compact">
+                                <option value="chat">Папка чата</option>
+                                <option value="character">Папка персонажа</option>
+                            </select>
+                            <button id="sm_undo_btn" class="menu_button sm-btn-sm" type="button" title="Откатить последнюю транзакцию (SPLIT/MERGE/UPDATE/CREATE)">
+                                <i class="fa-solid fa-rotate-left"></i> Undo
+                            </button>
+                            <button id="sm_export_btn" class="menu_button sm-btn-sm" type="button" title="Экспорт всех .md файлов в JSON">
+                                <i class="fa-solid fa-download"></i>
+                            </button>
+                            <button id="sm_import_btn" class="menu_button sm-btn-sm" type="button" title="Импорт .md или JSON">
+                                <i class="fa-solid fa-upload"></i>
+                            </button>
+                            <input id="sm_import_input" type="file" accept=".md,.json" multiple style="display:none" />
+                        </div>
+                    </div>
+
+                    <div class="sm-vault-controls">
+                        <select id="sm_file_select" class="text_pole"></select>
+                        <button id="sm_new_file_btn" class="menu_button sm-btn-sm" type="button" title="Создать новый .md файл">
+                            <i class="fa-solid fa-plus"></i> Новый
+                        </button>
+                        <button id="sm_save_file_btn" class="menu_button sm-btn-sm sm-btn-accent" type="button" title="Сохранить изменения">
+                            <i class="fa-solid fa-floppy-disk"></i> Сохранить
+                        </button>
+                        <button id="sm_delete_file_btn" class="menu_button sm-btn-sm" type="button" title="Удалить файл">
+                            <i class="fa-solid fa-trash"></i>
+                        </button>
+                    </div>
+
+                    <textarea id="sm_file_editor" class="text_pole sm-editor" rows="11" placeholder="Выбери или создай .md файл памяти — или открой полноэкранную «Студию памяти» кнопкой сверху для визуальной навигации по карточкам блоков и [[ссылкам]]!"></textarea>
+                </div>
             </div>
         </div>
     </div>

@@ -28,8 +28,17 @@ import {
     undoMemoryTransaction,
 } from '../src/memoryOperations.js';
 import { HybridMemoryStore } from '../src/storageAdapter.js';
+import {
+    executeAutoHide,
+    measureChatContext,
+    rollbackAutoHide,
+} from '../src/contextAutoHide.js';
 import { init as initServerPlugin } from '../server-plugin/index.mjs';
-import { runPreGenerationRecall, triggerBackgroundCurator, handleUndoLastOperation } from '../index.js';
+import {
+    runPreGenerationRecall,
+    triggerBackgroundCurator,
+    handleUndoLastOperation,
+} from '../index.js';
 
 // Deterministic semantic vector generator for realistic offline tests
 function semanticMockVector(text) {
@@ -437,7 +446,7 @@ test('6. End-to-End SillyTavern integration with real Disk Server Plugin, Proxy,
                 const answers = body.questions.map(q => ({
                     type: 'predicate',
                     name: q.name,
-                    probability: 0.88,
+                    probability: q.name === 'q_already_known' ? 0.08 : 0.88,
                 }));
                 return new Response(JSON.stringify({ answers }), { status: 200 });
             }
@@ -546,4 +555,207 @@ test('6. End-to-End SillyTavern integration with real Disk Server Plugin, Proxy,
     } finally {
         fs.rmSync(tmpVault, { recursive: true, force: true });
     }
+});
+
+test('7. 5-Detector Decision-2 Importance Radar: duplicate suppression, state-shift override & _story_state.md anchor', async () => {
+    // 7a. Duplicate suppression: if character merely repeats a fact already in card/active memories, Archivist is NOT called!
+    let archivistCalls = 0;
+    const dupTransport = {
+        fetchImpl: async (url, init) => {
+            const body = JSON.parse(init.body);
+            if (url.endsWith('/v1/decisions')) {
+                // Verify card info and active recalled memories were included in Decision-2 radar context!
+                assert.match(body.input, /KNOWN CARD INFO:/);
+                assert.match(body.input, /ACTIVE SCENE MEMORIES:/);
+                assert.equal(body.questions.some(q => q.name === 'q_plot_event'), true);
+                assert.equal(body.questions.some(q => q.name === 'q_char_reveal'), true);
+                assert.equal(body.questions.some(q => q.name === 'q_state_shift'), true);
+                assert.equal(body.questions.some(q => q.name === 'q_scene_ended'), true);
+                assert.equal(body.questions.some(q => q.name === 'q_already_known'), true);
+
+                const probs = {
+                    q_plot_event: 0.15,
+                    q_char_reveal: 0.75,  // Seems like a character fact...
+                    q_state_shift: 0.10,  // ...no state change...
+                    q_scene_ended: 0.05,
+                    q_already_known: 0.91,// ...because it's ALREADY in the card / active memory!
+                };
+                return new Response(JSON.stringify({
+                    answers: body.questions.map(q => ({ type: 'predicate', name: q.name, probability: probs[q.name] ?? 0.1 })),
+                }), { status: 200 });
+            }
+            archivistCalls += 1;
+            throw new Error('Archivist should have been skipped on duplicate fact!');
+        },
+    };
+
+    const dupRes = await runMemoryCurator({
+        recentMessages: [{ name: 'Алиса', text: 'Я всё так же путешественница с рыжими волосами и боюсь глубокого озера.' }],
+        knownCardInfo: 'Алиса — рыжеволосая путешественница.',
+        activeInjectedMemories: [{ fileName: 'alice_fears.md', id: 'b_1111', text: 'Алиса боится глубокого озера.' }],
+        filesMap: {},
+        decisionSlot: { enabled: true, protocol: 'openai_decisions', baseUrl: 'http://mock/v1', model: 'gemini-decision-2' },
+        archivistSlot: { enabled: true, protocol: 'openai_chat', baseUrl: 'http://mock/v1', model: 'gemini-helium' },
+        transport: dupTransport,
+    });
+    assert.equal(dupRes.skipped, true);
+    assert.equal(dupRes.reason, 'decision-duplicate-skip');
+    assert.equal(archivistCalls, 0);
+
+    // 7b. State shift + Scene Transition triggers Archivist AND creates single-block `_story_state.md` continuity anchor!
+    const shiftTransport = {
+        fetchImpl: async (url, init) => {
+            const body = JSON.parse(init.body);
+            if (url.endsWith('/v1/decisions')) {
+                const probs = {
+                    q_plot_event: 0.82,
+                    q_char_reveal: 0.20,
+                    q_state_shift: 0.89,
+                    q_scene_ended: 0.84,
+                    q_already_known: 0.12,
+                };
+                return new Response(JSON.stringify({
+                    answers: body.questions.map(q => ({ type: 'predicate', name: q.name, probability: probs[q.name] ?? 0.1 })),
+                }), { status: 200 });
+            }
+            const plan = {
+                operations: [{
+                    action: 'CREATE',
+                    file: 'pendant.md',
+                    title: 'Серебряный кулон',
+                    hooks: ['кулон'],
+                    blocks: [{ text: 'Серебряный кулон матери треснул во время шторма на переправе.' }],
+                }],
+                storyState: 'Локация: Прибрежная таверна (утро после шторма).\nЦель: Починить треснувший кулон у ювелира.',
+            };
+            return new Response(JSON.stringify({
+                choices: [{ message: { content: JSON.stringify(plan) } }],
+            }), { status: 200 });
+        },
+    };
+
+    const shiftRes = await runMemoryCurator({
+        recentMessages: [{ name: 'Алиса', text: 'Кулон треснул во время шторма. К утру мы добрались до прибрежной таверны.' }],
+        filesMap: {},
+        decisionSlot: { enabled: true, protocol: 'openai_decisions', baseUrl: 'http://mock/v1', model: 'gemini-decision-2' },
+        archivistSlot: { enabled: true, protocol: 'openai_chat', baseUrl: 'http://mock/v1', model: 'gemini-helium' },
+        transport: shiftTransport,
+    });
+
+    assert.equal(shiftRes.skipped, false);
+    assert.equal(shiftRes.sceneBoundaryDetected, true);
+    assert.ok(shiftRes.filesMap['pendant.md']);
+    assert.ok(shiftRes.filesMap['_story_state.md']);
+
+    const anchorDoc = parseMarkdownDocument(shiftRes.filesMap['_story_state.md'], '_story_state.md');
+    assert.equal(anchorDoc.meta.kind, 'anchor');
+    assert.equal(anchorDoc.blocks.length, 1);
+
+    // Verify `_story_state.md` is NOT injected when `hasHiddenHistory === false`, and IS injected when `hasHiddenHistory === true`!
+    const rawFiles = Object.entries(shiftRes.filesMap).map(([fileName, content]) => ({ scope: 'chat', fileName, content }));
+    const noHideRecall = await retrieveMemoriesForTurn({
+        messages: [{ name: 'Игрок', text: 'Что будем пить на завтрак?' }],
+        rawFiles,
+        hasHiddenHistory: false,
+        config: { enableEmbeddings: false, enableDecisionGate: false },
+    });
+    assert.equal(noHideRecall.anchorText, '');
+
+    const withHideRecall = await retrieveMemoriesForTurn({
+        messages: [{ name: 'Игрок', text: 'Что будем пить на завтрак?' }],
+        rawFiles,
+        hasHiddenHistory: true,
+        config: { enableEmbeddings: false, enableDecisionGate: false },
+    });
+    assert.match(withHideRecall.promptText, /Current Story & Scene Continuity Anchor/);
+    assert.match(withHideRecall.promptText, /Прибрежная таверна/);
+});
+
+test('8. Zero-Loss Context Auto-Hide: Safety Harvest before native /hide, abort on harvest error, and 1-click Unhide rollback', async () => {
+    // Build a 14-message chat where each message has ~120 tokens
+    const makeChat = () => Array.from({ length: 14 }, (_, i) => ({
+        is_user: i % 2 === 1,
+        is_system: false,
+        name: i % 2 === 1 ? 'Игрок' : 'Алиса',
+        mes: `Сообщение #${i}: ` + 'Долгая сцена путешествия через туманный перевал с важными деталями сюжета. '.repeat(5),
+    }));
+
+    const config = {
+        enabled: true,
+        mode: 'tokens',
+        thresholdTokens: 900,
+        targetAfterHideRatio: 0.55,
+        preserveRecentMessages: 4, // Always protect last 4 messages (#10..#13)
+        keepFirstMessage: true,    // Always protect message #0 (greeting)
+        harvestChunkMessages: 5,
+    };
+
+    // 8a. Safety guarantee: if Safety Harvest throws (e.g. network down), ZERO messages are hidden!
+    const chatFail = makeChat();
+    await assert.rejects(
+        () => executeAutoHide({
+            chat: chatFail,
+            maxContextTokens: 2000,
+            config,
+            harvestChunkFn: async () => { throw new Error('Upstream Archivist timeout'); },
+        }),
+        /Upstream Archivist timeout/,
+    );
+    assert.equal(chatFail.some(m => m.is_system), false);
+
+    // 8b. Normal execution: Safety Harvest runs FIRST on uncurated messages, THEN native hide marks old prefix (#1..#N) as `is_system = true`
+    const chatOk = makeChat();
+    const beforeMetrics = measureChatContext(chatOk, { maxContextTokens: 2000, config });
+    assert.ok(beforeMetrics.totalActiveTokens > 900);
+
+    const harvestedChunks = [];
+    const hideCalls = [];
+
+    const res = await executeAutoHide({
+        chat: chatOk,
+        hideState: { evacuatedUpTo: -1, batches: [] },
+        maxContextTokens: 2000,
+        config,
+        harvestChunkFn: async payload => {
+            // At harvest time, ZERO messages may be hidden yet!
+            assert.equal(chatOk.some(m => m.is_system), false);
+            harvestedChunks.push(payload);
+        },
+        hideRangeFn: async (start, end, unhide) => {
+            hideCalls.push({ start, end, unhide });
+            for (let i = start; i <= end; i++) {
+                chatOk[i].is_system = !unhide;
+            }
+        },
+    });
+
+    assert.equal(res.executed, true);
+    assert.ok(harvestedChunks.length >= 1);
+    assert.equal(harvestedChunks[harvestedChunks.length - 1].updateSceneAnchor, true);
+
+    // Message #0 (greeting) and last 4 messages (#10..#13) MUST remain visible!
+    assert.equal(chatOk[0].is_system, false);
+    assert.equal(chatOk[10].is_system, false);
+    assert.equal(chatOk[11].is_system, false);
+    assert.equal(chatOk[12].is_system, false);
+    assert.equal(chatOk[13].is_system, false);
+    // Older middle messages were hidden via native hideRangeFn(start, end, false)
+    assert.equal(chatOk[1].is_system, true);
+    assert.ok(res.afterMetrics.totalActiveTokens < beforeMetrics.totalActiveTokens);
+    assert.ok(res.hideState.evacuatedUpTo >= 1);
+
+    // 8c. 1-click Unhide rollback restores the exact hidden batch (`unhide = true`)!
+    const rolled = await rollbackAutoHide({
+        chat: chatOk,
+        hideState: res.hideState,
+        mode: 'last',
+        hideRangeFn: async (start, end, unhide) => {
+            for (let i = start; i <= end; i++) {
+                chatOk[i].is_system = !unhide;
+            }
+        },
+    });
+    assert.equal(rolled.restored, true);
+    assert.equal(chatOk.some(m => m.is_system), false);
+    assert.equal(rolled.hideState.batches.length, 0);
 });
