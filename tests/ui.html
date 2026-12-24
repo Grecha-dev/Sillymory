@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sillymory browser regressions</title>
+<link rel="stylesheet" href="../style.css">
+<style>
+    body { margin: 0; font: 16px system-ui; color: #eee; background: #222; }
+    #extensions_settings2 { max-width: 420px; margin: auto; }
+    #send_form { position: fixed; inset: auto 0 0; height: 56px; }
+    /* Simulate a theme's default control styles and an old rule hiding the launcher. */
+    select.text_pole { appearance: none; width: 100%; }
+    #sm_floating_launcher { display: none !important; }
+</style>
+<pre id="result" data-status="running"></pre>
+<div id="extensions_settings2"></div>
+<form id="send_form"></form>
+<script type="module">
+    const element = id => document.getElementById(id);
+    const result = element('result');
+    const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const assert = (condition, message) => { if (!condition) throw new Error(message); };
+    const until = async (condition, message) => {
+        for (let i = 0; i < 150; i++) {
+            if (condition()) return;
+            await delay(20);
+        }
+        throw new Error(message);
+    };
+    let failures = 0;
+    const test = async (name, fn) => {
+        try {
+            await fn();
+            result.append(`PASS ${name}\n`);
+        } catch (error) {
+            failures++;
+            result.append(`FAIL ${name}: ${error.message}\n`);
+        }
+    };
+    const change = (id, value) => {
+        element(id).value = value;
+        element(id).dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const models = prefix => [...element(`${prefix}_model_pick`).options].map(o => o.value).filter(Boolean);
+    const endpoint = id => `https://${id}.example.test/v1`;
+    const profiles = ['main', 'slow', 'fast'].map(id => ({
+        id, name: id === 'main' ? 'Профиль с длинным именем для проверки узкого экрана' : id,
+        api: 'custom', 'api-url': endpoint(id), model: 'profile-default',
+    }));
+    const catalog = ['model-alpha', 'model-beta', 'model-gamma'];
+    const liveSettings = () => ctx.extensionSettings.sillymory;
+    const handlers = new Map();
+    const emit = name => handlers.get(name)?.();
+    let savedSettings;
+    const ctx = {
+        extensionSettings: {
+            sillymory: { floatingButton: { enabled: true, left: 9000, top: 9000 } },
+            connectionManager: { profiles },
+        },
+        eventSource: { on: (name, fn) => handlers.set(name, fn) },
+        event_types: { SETTINGS_UPDATED: 'settings', MESSAGE_SENT: 'sent' },
+        chat: [],
+        chatMetadata: {},
+        getCurrentChatId: () => 'qa-chat',
+        saveSettingsDebounced() { savedSettings = structuredClone(liveSettings()); },
+    };
+    globalThis.SillyTavern = { getContext: () => ctx };
+    const realFetch = globalThis.fetch.bind(globalThis);
+    const json = (payload, status = 200) => new Response(JSON.stringify(payload), { status });
+    let releaseSettings;
+    let releaseSlowModels;
+    let failModelRefresh = false;
+    globalThis.fetch = async (input, init) => {
+        const url = new URL(input, location.href);
+        if (url.pathname.endsWith('/settings.html')) {
+            await new Promise(resolve => { releaseSettings = resolve; });
+            return realFetch(url, init);
+        }
+        switch (url.pathname) {
+            case '/api/secrets/read': return json({});
+            case '/api/plugins/sillymory/ping': return json({ ok: true, plugin: 'sillymory' });
+            case '/api/plugins/sillymory/bundle': return json({ ok: true, files: {}, versions: {} });
+            case '/api/plugins/sillymory/bundle-delta': return json({ ok: true, unchanged: true });
+            case '/api/plugins/sillymory/state-read': return json({ ok: true });
+            case '/api/plugins/sillymory/models': {
+                const { baseUrl } = JSON.parse(init.body);
+                if (failModelRefresh) return json({ error: 'mock network failure' }, 503);
+                if (baseUrl === endpoint('slow')) {
+                    await new Promise(resolve => { releaseSlowModels = resolve; });
+                    return json({ ok: true, models: ['slow-result'] });
+                }
+                return json({ ok: true, models: baseUrl === endpoint('fast') ? ['fast-result'] : catalog });
+            }
+            default: throw new Error(`Unexpected request: ${url.pathname}`);
+        }
+    };
+    const assertFabVisible = () => {
+        const fab = element('sm_floating_launcher');
+        assert(fab, 'launcher not mounted');
+        const { left, top, right, bottom, width, height } = fab.getBoundingClientRect();
+        assert(width >= 44 && height >= 44, `launcher has no usable hit target (${width}x${height})`);
+        assert(left >= 0 && top >= 0 && right <= document.documentElement.clientWidth + 1 && bottom <= innerHeight + 1, 'launcher outside viewport');
+        assert(fab.contains(document.elementFromPoint(left + width / 2, top + height / 2)), 'launcher is covered');
+        return fab;
+    };
+
+    await import('../index.js');
+    await until(() => releaseSettings, 'extension did not start');
+    await test('FAB is clickable before settings load, with legacy offscreen settings and theme override', assertFabVisible);
+    releaseSettings();
+    await until(() => handlers.has('settings') && element('sm_dec_profile')?.options.length > 2, 'extension not ready');
+    document.querySelector('[data-sm-tab="models"]').click();
+    await test('native selectors fit the connection rows', async () => {
+        await delay(200);
+        for (const select of document.querySelectorAll('[data-sm-pane="models"] select')) {
+            const row = select.parentElement.getBoundingClientRect();
+            const box = select.getBoundingClientRect();
+            assert(box.width > 100 && box.height >= 44 && box.right <= row.right + 1, `${select.id} does not fit: ${box.width}x${box.height}`);
+            assert(getComputedStyle(select).appearance === 'auto', `${select.id} has no native arrow`);
+        }
+    });
+    for (const [prefix, slotKey] of [['sm_dec', 'decisionSlot'], ['sm_emb', 'embeddingSlot'], ['sm_arc', 'archivistSlot']]) {
+        await test(`${slotKey}: live catalog survives settings refresh and manual entry`, async () => {
+            change(`${prefix}_profile`, 'main');
+            await until(() => models(prefix).includes('model-beta'), 'server list was not rendered');
+            const firstOption = element(`${prefix}_model_pick`).options[1];
+            emit('settings');
+            await delay(35);
+            assert(models(prefix).join(',') === catalog.join(','), `catalog after refresh: ${models(prefix).join(',')}`);
+            assert(element(`${prefix}_model_pick`).options[1] === firstOption, 'unchanged catalog was rebuilt');
+            assert(savedSettings[slotKey].cachedModels.join(',') === catalog.join(','), 'catalog was not saved');
+            assert(savedSettings[slotKey].baseUrl === endpoint('main'), 'profile URL was not saved');
+            if (prefix === 'sm_emb') assert(savedSettings[slotKey].model === 'gemini-embedding-2', 'profile overwrote embedding model');
+            change(`${prefix}_model_pick`, 'model-beta');
+            assert(element(`${prefix}_model`).value === 'model-beta' && savedSettings[slotKey].model === 'model-beta', 'picked model was not saved');
+            change(`${prefix}_model`, ' manual-model ');
+            emit('settings');
+            await delay(35);
+            assert(savedSettings[slotKey].model === 'manual-model' && models(prefix).join(',') === catalog.join(','), 'manual entry changed or erased the catalog');
+        });
+    }
+    await test('a slow previous profile cannot replace the new catalog', async () => {
+        change('sm_dec_profile', 'slow');
+        await until(() => releaseSlowModels, 'slow request did not start');
+        change('sm_dec_profile', 'fast');
+        await until(() => models('sm_dec').includes('fast-result'), 'new profile result did not arrive');
+        releaseSlowModels();
+        await delay(50);
+        assert(models('sm_dec').join(',') === 'fast-result', `stale catalog: ${models('sm_dec').join(',')}`);
+        failModelRefresh = true;
+        element('sm_dec_model_refresh').click();
+        await until(() => !element('sm_dec_model_refresh').disabled, 'refresh was not re-enabled');
+        assert(models('sm_dec').join(',') === 'fast-result', 'failed refresh removed the good catalog');
+    });
+    await test('FAB opt-out, reset and Studio click work', async () => {
+        element('sm_fab_enabled').click();
+        assert(!element('sm_floating_launcher'), 'opt-out did not hide the launcher');
+        element('sm_fab_reset_btn').click();
+        const fab = assertFabVisible();
+        fab.click();
+        assert(element('sm_studio_modal'), 'click did not open Studio');
+        fab.click();
+        assert(!element('sm_studio_modal'), 'second click did not close Studio');
+        fab.remove();
+        window.dispatchEvent(new Event('resize'));
+        await until(() => element('sm_floating_launcher'), 'launcher did not recover after removal');
+        assertFabVisible();
+    });
+    result.dataset.status = failures ? 'fail' : 'pass';
+</script>
+</html>

@@ -126,15 +126,28 @@ function getSettings() {
     const ctx = getSTContext();
     if (!ctx?.extensionSettings) return structuredClone(DEFAULT_SETTINGS);
     const bag = ctx.extensionSettings;
-    if (!bag[EXTENSION_KEY]) {
+    if (!bag[EXTENSION_KEY] || typeof bag[EXTENSION_KEY] !== 'object' || Array.isArray(bag[EXTENSION_KEY])) {
         bag[EXTENSION_KEY] = structuredClone(DEFAULT_SETTINGS);
+        return bag[EXTENSION_KEY];
     }
     const s = bag[EXTENSION_KEY];
-    for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
-        if (s[k] === undefined) {
-            s[k] = structuredClone(v);
-        } else if (v && typeof v === 'object' && !Array.isArray(v) && k !== 'browserCharacterVaults') {
-            s[k] = { ...structuredClone(v), ...s[k] };
+    // Fill defaults without detaching slots already in use by the UI.
+    for (const [k, defaultValue] of Object.entries(DEFAULT_SETTINGS)) {
+        if (s[k] === undefined || s[k] === null) {
+            s[k] = structuredClone(defaultValue);
+            continue;
+        }
+        if (defaultValue && typeof defaultValue === 'object' && !Array.isArray(defaultValue) && k !== 'browserCharacterVaults') {
+            const target = s[k];
+            if (!target || typeof target !== 'object' || Array.isArray(target)) {
+                s[k] = structuredClone(defaultValue);
+                continue;
+            }
+            for (const [childKey, childDefault] of Object.entries(defaultValue)) {
+                if (target[childKey] === undefined || target[childKey] === null) {
+                    target[childKey] = structuredClone(childDefault);
+                }
+            }
         }
     }
     return s;
@@ -1580,6 +1593,31 @@ function collectTavernSavedUrls(ctx = getSTContext()) {
 }
 
 let cachedSecretsEntries = null;
+let slotPickerRefreshToken = 0;
+const SLOT_PICKERS = [
+    { prefix: 'sm_dec', slotKey: 'decisionSlot' },
+    { prefix: 'sm_emb', slotKey: 'embeddingSlot' },
+    { prefix: 'sm_arc', slotKey: 'archivistSlot' },
+];
+const slotModelStates = new Map();
+
+function getSlotModelState(slotKey) {
+    const settings = getSettings();
+    const slot = settings[slotKey];
+    // Credentials are compared only in memory, never serialized into a cache key or the DOM.
+    const connection = Object.fromEntries(['profileId', 'baseUrl', 'protocol', 'apiKey', 'secretId', 'secretKeyId']
+        .map(key => [key, String(slot[key] || '').trim()]));
+    connection.useServerProxy = Boolean(settings.useServerProxy);
+    let state = slotModelStates.get(slotKey);
+    if (!state || Object.keys(connection).some(key => connection[key] !== state.connection[key])) {
+        const changed = Boolean(state);
+        if (changed) slot.cachedModels = [];
+        state = { connection, request: null, status: slot.cachedModels?.length ? 'ready' : 'idle' };
+        slotModelStates.set(slotKey, state);
+        if (changed) saveSettings();
+    }
+    return state;
+}
 
 async function readTavernSecretsList(force = false) {
     if (cachedSecretsEntries && !force) return cachedSecretsEntries;
@@ -1627,241 +1665,223 @@ async function readTavernSecretsList(force = false) {
     }
 }
 
-function populateModelSelectEl(selectEl, models, currentModel = '') {
+function syncSelectOptions(selectEl, items, selectedValue = '') {
     if (!selectEl) return;
-    const list = Array.isArray(models) ? [...models] : [];
-    const cur = String(currentModel || '').trim();
-    if (cur && !list.includes(cur)) {
-        list.unshift(cur);
+    const old = [...selectEl.options];
+    const unchanged = old.length === items.length && items.every((item, i) =>
+        old[i].value === item.value && old[i].textContent === item.label
+        && (old[i].title || '') === (item.title || '')
+        && (old[i].dataset.secretId || '') === (item.secretId || '')
+        && (old[i].dataset.secretKeyId || '') === (item.secretKeyId || ''));
+    if (!unchanged) {
+        selectEl.replaceChildren(...items.map(item => {
+            const opt = document.createElement('option');
+            opt.value = item.value;
+            opt.textContent = item.label;
+            if (item.title) opt.title = item.title;
+            if (item.secretId) opt.dataset.secretId = item.secretId;
+            if (item.secretKeyId) opt.dataset.secretKeyId = item.secretKeyId;
+            return opt;
+        }));
     }
-    selectEl.innerHTML = '';
-    const placeholder = document.createElement('option');
-    placeholder.value = '';
-    placeholder.textContent = list.length
-        ? `▾ Выбрать модель из списка (${list.length})…`
-        : '▾ Нажми ↻ чтобы загрузить модели с URL…';
-    selectEl.appendChild(placeholder);
+    const value = items.some(item => item.value === selectedValue) ? selectedValue : '';
+    if (selectEl.value !== value) selectEl.value = value;
+}
 
-    for (const id of list) {
-        const opt = document.createElement('option');
-        opt.value = id;
-        opt.textContent = id;
-        if (cur && id === cur) opt.selected = true;
-        selectEl.appendChild(opt);
+function renderSlotModels(prefix, slotKey) {
+    const state = getSlotModelState(slotKey);
+    const slot = getSettings()[slotKey];
+    const models = Array.isArray(slot.cachedModels) ? slot.cachedModels : [];
+    const loading = state.status === 'loading';
+    const placeholder = models.length ? `Модели сервера (${models.length})`
+        : loading ? 'Загрузка моделей…'
+            : state.status === 'empty' ? 'Список пуст — введи имя ниже'
+                : state.status === 'error' ? 'Не загружено — повторить ↻' : 'Загрузить список: ↻';
+    const select = document.getElementById(`${prefix}_model_pick`);
+    syncSelectOptions(select, [
+        { value: '', label: placeholder },
+        ...models.map(id => ({ value: id, label: id })),
+    ], slot.model);
+    select?.setAttribute('aria-busy', String(loading));
+    const refresh = document.getElementById(`${prefix}_model_refresh`);
+    if (refresh) {
+        refresh.disabled = loading;
+        refresh.classList.toggle('is-loading', loading);
+    }
+    const status = document.getElementById(`${prefix}_model_status`);
+    if (status) {
+        status.dataset.state = state.status;
+        status.textContent = loading ? 'Загружаю список с сервера…'
+            : state.status === 'error' ? `Не удалось обновить список. ${models.length ? 'Предыдущий список сохранён. ' : ''}Повтори ↻ или введи имя вручную.`
+                : state.status === 'empty' ? 'Сервер вернул пустой список. Имя можно ввести вручную.'
+                    : models.length ? `Моделей с сервера: ${models.length}. Можно выбрать из списка или ввести имя ниже.`
+                        : 'Выбери профиль или нажми ↻. Ручной ввод доступен всегда.';
     }
 }
 
 async function refreshAllSlotPickers({ forceSecrets = false } = {}) {
     if (typeof document === 'undefined') return;
+    const refreshToken = ++slotPickerRefreshToken;
+    const secrets = await readTavernSecretsList(forceSecrets);
+    if (refreshToken !== slotPickerRefreshToken) return;
     const ctx = getSTContext();
-    const s = getSettings();
     const profiles = ctx?.extensionSettings?.connectionManager?.profiles || [];
     const savedUrls = collectTavernSavedUrls(ctx);
-    const secrets = await readTavernSecretsList(forceSecrets);
 
-    const slots = [
-        { prefix: 'sm_dec', slot: s.decisionSlot },
-        { prefix: 'sm_emb', slot: s.embeddingSlot },
-        { prefix: 'sm_arc', slot: s.archivistSlot },
-    ];
-
-    for (const { prefix, slot } of slots) {
-        // 1. Connection Manager profiles dropdown
-        const profSel = document.getElementById(`${prefix}_profile`);
-        if (profSel) {
-            profSel.innerHTML = '';
-            const manualOpt = document.createElement('option');
-            manualOpt.value = '';
-            manualOpt.textContent = profiles.length
-                ? `— Вручную / выбрать профиль ST (${profiles.length}) —`
-                : '— Вручную (в ST пока нет сохранённых профилей) —';
-            profSel.appendChild(manualOpt);
-
-            const curOpt = document.createElement('option');
-            curOpt.value = '__current__';
-            curOpt.textContent = '⚡ Скопировать из текущего подключения Таверны';
-            profSel.appendChild(curOpt);
-
-            for (const p of profiles) {
-                if (!p?.id) continue;
-                const resolved = resolveTavernProfileConnection(p, ctx);
-                const opt = document.createElement('option');
-                opt.value = p.id;
-                const hintParts = [resolved?.api, resolved?.model].filter(Boolean).join(' · ');
-                opt.textContent = hintParts ? `${p.name || p.id} (${hintParts})` : (p.name || p.id);
-                if (slot.profileId === p.id) opt.selected = true;
-                profSel.appendChild(opt);
-            }
-            if (slot.profileId === '__current__') profSel.value = '__current__';
+    for (const { prefix, slotKey } of SLOT_PICKERS) {
+        const slot = getSettings()[slotKey];
+        const profileItems = [
+            { value: '', label: 'Вручную' },
+            { value: '__current__', label: 'Текущее подключение ST' },
+            ...profiles.filter(p => p?.id).map(p => ({ value: p.id, label: p.name || p.id })),
+        ];
+        if (slot.profileId && !profileItems.some(item => item.value === slot.profileId)) {
+            profileItems.push({ value: slot.profileId, label: 'Сохранённый профиль (недоступен)' });
         }
+        syncSelectOptions(document.getElementById(`${prefix}_profile`), profileItems, slot.profileId);
+        syncSelectOptions(document.getElementById(`${prefix}_url_pick`), [
+            { value: '', label: 'Сохранённые адреса ST…' },
+            ...savedUrls.map(item => ({ value: item.url, label: item.label, title: item.url })),
+        ], slot.baseUrl);
 
-        // 2. Saved URLs quick-picker
-        const urlSel = document.getElementById(`${prefix}_url_pick`);
-        if (urlSel) {
-            urlSel.innerHTML = '<option value="">▾ Выбрать сохранённый URL из Таверны…</option>';
-            for (const item of savedUrls) {
-                const opt = document.createElement('option');
-                opt.value = item.url;
-                opt.textContent = `${item.label} — ${item.url}`;
-                if (slot.baseUrl && item.url === slot.baseUrl) opt.selected = true;
-                urlSel.appendChild(opt);
-            }
+        const secretItems = [{ value: '', label: 'Без Secrets / свой ключ ниже' }, ...secrets];
+        const secretValue = slot.secretId ? `id:${slot.secretId}` : slot.secretKeyId ? `slot:${slot.secretKeyId}` : '';
+        if (secretValue && !secretItems.some(item => item.value === secretValue)) {
+            secretItems.push({
+                value: secretValue, secretId: slot.secretId, secretKeyId: slot.secretKeyId,
+                label: slot.secretId ? 'Ключ выбранного профиля' : `Активный ключ ST (${slot.secretKeyId.replace(/^api_key_/, '')})`,
+            });
         }
-
-        // 3. SillyTavern Secrets dropdown
-        const secSel = document.getElementById(`${prefix}_secret`);
-        if (secSel) {
-            secSel.innerHTML = '<option value="">— Без ключа Secrets (поле ниже или прокси без ключа) —</option>';
-            for (const entry of secrets) {
-                const opt = document.createElement('option');
-                opt.value = entry.value;
-                opt.dataset.secretId = entry.secretId;
-                opt.dataset.secretKeyId = entry.secretKeyId;
-                opt.textContent = entry.label;
-                if (
-                    (slot.secretId && entry.secretId === slot.secretId)
-                    || (!slot.secretId && slot.secretKeyId && entry.secretKeyId === slot.secretKeyId && entry.value.startsWith('slot:'))
-                ) {
-                    opt.selected = true;
-                }
-                secSel.appendChild(opt);
-            }
-            // If profile injected a secretId/secretKeyId not yet in the list (e.g. active slot fallback), preserve it
-            if (slot.secretId && !secSel.value) {
-                const customOpt = document.createElement('option');
-                customOpt.value = `id:${slot.secretId}`;
-                customOpt.dataset.secretId = slot.secretId;
-                customOpt.dataset.secretKeyId = slot.secretKeyId || '';
-                customOpt.textContent = `Ключ профиля (${slot.secretId.slice(0, 8)}…)`;
-                customOpt.selected = true;
-                secSel.appendChild(customOpt);
-            } else if (!slot.secretId && slot.secretKeyId && !secSel.value) {
-                const slotOpt = document.createElement('option');
-                slotOpt.value = `slot:${slot.secretKeyId}`;
-                slotOpt.dataset.secretId = '';
-                slotOpt.dataset.secretKeyId = slot.secretKeyId;
-                slotOpt.textContent = `Активный ключ Таверны (${slot.secretKeyId.replace(/^api_key_/, '')})`;
-                slotOpt.selected = true;
-                secSel.appendChild(slotOpt);
-            }
-        }
-
-        // 4. Cached / fetched Models dropdown
-        const modelSel = document.getElementById(`${prefix}_model_pick`);
-        populateModelSelectEl(modelSel, slot.cachedModels || [], slot.model);
+        syncSelectOptions(document.getElementById(`${prefix}_secret`), secretItems, secretValue);
+        renderSlotModels(prefix, slotKey);
     }
 }
 
-function bindSlotConnectionPickers(prefix, slot, settings, { autoFillModelFromProfile = true } = {}) {
-    const profSel = document.getElementById(`${prefix}_profile`);
-    const profSyncBtn = document.getElementById(`${prefix}_profile_sync`);
-    const urlPick = document.getElementById(`${prefix}_url_pick`);
-    const urlInput = document.getElementById(`${prefix}_url`);
-    const modelPick = document.getElementById(`${prefix}_model_pick`);
-    const modelRefreshBtn = document.getElementById(`${prefix}_model_refresh`);
-    const modelInput = document.getElementById(`${prefix}_model`);
-    const secSel = document.getElementById(`${prefix}_secret`);
+function bindSlotConnectionPickers(prefix, slotKey) {
+    const getSlot = () => getSettings()[slotKey];
+    const input = suffix => document.getElementById(`${prefix}_${suffix}`);
+    const profSel = input('profile');
+    const profSyncBtn = input('profile_sync');
+    const modelInput = input('model');
+    getSlotModelState(slotKey);
 
-    const loadModelsForSlot = async ({ silentIfEmpty = false } = {}) => {
-        if (!String(slot.baseUrl || '').trim()) {
-            if (!silentIfEmpty) notifyToast('warning', 'Сначала выбери профиль или укажи Base URL');
+    const syncInputs = () => {
+        for (const [suffix, key] of [['url', 'baseUrl'], ['protocol', 'protocol'], ['key', 'apiKey'], ['model', 'model']]) {
+            if (input(suffix)) input(suffix).value = getSlot()[key] || '';
+        }
+    };
+    syncInputs();
+    const refresh = () => {
+        renderSlotModels(prefix, slotKey);
+        saveSettings();
+        void refreshAllSlotPickers();
+    };
+    const clearCredentials = slot => {
+        slot.apiKey = '';
+        slot.secretId = '';
+        slot.secretKeyId = '';
+    };
+    const setUrl = value => {
+        const slot = getSlot();
+        const url = value.trim();
+        if (url !== slot.baseUrl) {
+            slot.profileId = '';
+            clearCredentials(slot);
+            slot.baseUrl = url;
+        }
+        syncInputs();
+        refresh();
+    };
+
+    const loadModelsForSlot = async () => {
+        const state = getSlotModelState(slotKey);
+        const request = {};
+        state.request = request;
+        const isCurrent = () => getSlotModelState(slotKey) === state && state.request === request;
+        if (!state.connection.baseUrl) {
+            state.status = 'idle';
+            renderSlotModels(prefix, slotKey);
+            notifyToast('warning', 'Сначала выбери профиль или укажи Base URL');
             return;
         }
-        modelRefreshBtn?.classList.add('is-loading');
-        if (modelRefreshBtn) modelRefreshBtn.disabled = true;
+        state.status = 'loading';
+        renderSlotModels(prefix, slotKey);
         try {
-            const transport = await buildTransport(settings);
-            const models = await fetchAvailableModels({ slotConfig: slot, transport });
-            slot.cachedModels = models;
+            const transport = await buildTransport({ useServerProxy: state.connection.useServerProxy });
+            if (!isCurrent()) return;
+            const models = await fetchAvailableModels({ slotConfig: { ...state.connection }, transport });
+            if (!isCurrent()) return;
+            getSlot().cachedModels = [...new Set((Array.isArray(models) ? models : [])
+                .filter(id => typeof id === 'string').map(id => id.trim()).filter(Boolean))];
+            state.status = getSlot().cachedModels.length ? 'ready' : 'empty';
             saveSettings();
-            populateModelSelectEl(modelPick, models, slot.model);
-            if (models.length > 0) {
-                notifyToast('success', `Загружено моделей: ${models.length}`);
-            } else if (!silentIfEmpty) {
-                notifyToast('info', 'Сервер вернул пустой список моделей — имя можно вписать вручную');
-            }
-        } catch (err) {
-            if (!silentIfEmpty) {
-                notifyToast('error', `Не удалось получить список моделей: ${err?.message || err}`);
-            }
+        } catch {
+            if (isCurrent()) state.status = 'error';
         } finally {
-            modelRefreshBtn?.classList.remove('is-loading');
-            if (modelRefreshBtn) modelRefreshBtn.disabled = false;
+            // A stale response must not clear another request's spinner or error state.
+            if (isCurrent()) renderSlotModels(prefix, slotKey);
         }
     };
 
     profSyncBtn?.addEventListener('click', async () => {
         profSyncBtn.classList.add('is-loading');
+        profSyncBtn.disabled = true;
         try {
             await refreshAllSlotPickers({ forceSecrets: true });
-            notifyToast('info', 'Список профилей и ключей SillyTavern обновлён');
         } finally {
             profSyncBtn.classList.remove('is-loading');
+            profSyncBtn.disabled = false;
         }
     });
-
-    profSel?.addEventListener('change', async () => {
-        const chosenId = profSel.value;
-        slot.profileId = chosenId;
-        if (!chosenId) {
-            saveSettings();
-            return;
+    profSel?.addEventListener('change', () => {
+        const slot = getSlot();
+        slot.profileId = profSel.value;
+        if (slot.profileId) {
+            const resolved = resolveTavernProfileConnection(slot.profileId);
+            // Never send a previous endpoint's credentials to a newly selected profile.
+            clearCredentials(slot);
+            slot.baseUrl = resolved?.baseUrl || '';
+            slot.secretId = resolved?.secretId || '';
+            slot.secretKeyId = resolved?.secretKeyId || '';
+            if (resolved?.model && (slotKey !== 'embeddingSlot' || !slot.model)) slot.model = resolved.model;
         }
-        const resolved = resolveTavernProfileConnection(chosenId);
-        if (!resolved) {
-            saveSettings();
-            return;
-        }
-        if (resolved.baseUrl) {
-            slot.baseUrl = resolved.baseUrl;
-            if (urlInput) urlInput.value = resolved.baseUrl;
-        }
-        if (autoFillModelFromProfile && resolved.model) {
-            slot.model = resolved.model;
-            if (modelInput) modelInput.value = resolved.model;
-        }
-        slot.secretId = resolved.secretId || '';
-        slot.secretKeyId = resolved.secretKeyId || '';
-        saveSettings();
-        await refreshAllSlotPickers({ forceSecrets: false });
-        notifyToast('success', `Подставлен профиль «${resolved.name}»`);
-        // Auto-fetch the endpoint's model list so the model dropdown is immediately populated!
-        if (slot.baseUrl) {
-            await loadModelsForSlot({ silentIfEmpty: true });
-        }
+        syncInputs();
+        refresh();
+        // Start before any async picker refresh can observe a different selection.
+        if (slot.profileId && slot.baseUrl) void loadModelsForSlot();
     });
-
-    urlPick?.addEventListener('change', () => {
-        if (!urlPick.value) return;
-        slot.baseUrl = urlPick.value.trim();
-        if (urlInput) urlInput.value = slot.baseUrl;
-        saveSettings();
+    input('url_pick')?.addEventListener('change', ev => {
+        if (ev.target.value) setUrl(ev.target.value);
     });
-
-    secSel?.addEventListener('change', () => {
-        const opt = secSel.selectedOptions?.[0];
-        if (!secSel.value || !opt) {
-            slot.secretId = '';
-            slot.secretKeyId = '';
-        } else {
-            slot.secretId = opt.dataset.secretId || '';
-            slot.secretKeyId = opt.dataset.secretKeyId || '';
-        }
+    input('url')?.addEventListener('change', ev => setUrl(ev.target.value));
+    for (const [suffix, key] of [['protocol', 'protocol'], ['key', 'apiKey']]) {
+        input(suffix)?.addEventListener('change', ev => {
+            getSlot()[key] = ev.target.value.trim();
+            refresh();
+        });
+    }
+    input('secret')?.addEventListener('change', ev => {
+        const opt = ev.target.selectedOptions?.[0];
+        const slot = getSlot();
+        slot.secretId = opt?.dataset.secretId || '';
+        slot.secretKeyId = opt?.dataset.secretKeyId || '';
+        if (ev.target.value) slot.apiKey = '';
+        syncInputs();
+        refresh();
+    });
+    input('model_pick')?.addEventListener('change', ev => {
+        if (!ev.target.value) return;
+        getSlot().model = ev.target.value;
+        if (modelInput) modelInput.value = ev.target.value;
         saveSettings();
     });
-
-    modelPick?.addEventListener('change', () => {
-        if (!modelPick.value) return;
-        slot.model = modelPick.value.trim();
-        if (modelInput) modelInput.value = slot.model;
-        saveSettings();
-    });
-
     modelInput?.addEventListener('change', () => {
-        populateModelSelectEl(modelPick, slot.cachedModels || [], modelInput.value.trim());
+        getSlot().model = modelInput.value.trim();
+        modelInput.value = getSlot().model;
+        renderSlotModels(prefix, slotKey);
+        saveSettings();
     });
-
-    modelRefreshBtn?.addEventListener('click', () => loadModelsForSlot({ silentIfEmpty: false }));
+    input('model_refresh')?.addEventListener('click', () => { void loadModelsForSlot(); });
 }
 
 function bindControls() {
@@ -1899,9 +1919,9 @@ function bindControls() {
         });
     };
 
-    bindCheck('sm_enabled', () => s.enabled, v => { s.enabled = v; }, () => syncFloatingLauncherUi());
-    bindCheck('sm_fab_enabled', () => s.floatingButton?.enabled !== false, v => {
-        s.floatingButton = { ...(s.floatingButton || {}), enabled: v };
+    bindCheck('sm_enabled', () => getSettings().enabled, v => { getSettings().enabled = v; }, () => syncFloatingLauncherUi());
+    bindCheck('sm_fab_enabled', () => getSettings().floatingButton?.enabled !== false, v => {
+        getSettings().floatingButton = { ...(getSettings().floatingButton || {}), enabled: v };
     }, () => syncFloatingLauncherUi());
     document.getElementById('sm_storage_refresh_btn')?.addEventListener('click', async () => {
         const store = getStore();
@@ -1912,7 +1932,8 @@ function bindControls() {
         await refreshVaultUi();
     });
     document.getElementById('sm_fab_reset_btn')?.addEventListener('click', () => {
-        s.floatingButton = { ...(s.floatingButton || {}), enabled: true, left: null, top: null };
+        const liveSettings = getSettings();
+        liveSettings.floatingButton = { ...(liveSettings.floatingButton || {}), enabled: true, left: null, top: null };
         const fabCheck = document.getElementById('sm_fab_enabled');
         if (fabCheck) fabCheck.checked = true;
         saveSettings();
@@ -1923,7 +1944,9 @@ function bindControls() {
     bindVal('sm_write_scope', () => s.writeScope, v => { s.writeScope = v; });
     bindVal('sm_inject_depth', () => s.injectDepth, v => { s.injectDepth = v; }, Number);
     bindVal('sm_inject_role', () => s.injectRole, v => { s.injectRole = v; });
-    bindCheck('sm_use_server_proxy', () => s.useServerProxy, v => { s.useServerProxy = v; });
+    bindCheck('sm_use_server_proxy', () => getSettings().useServerProxy, v => { getSettings().useServerProxy = v; }, () => {
+        for (const { prefix, slotKey } of SLOT_PICKERS) renderSlotModels(prefix, slotKey);
+    });
 
     // Auto-Hide & Continuity Anchor controls
     bindCheck('sm_autohide_enabled', () => s.autoHide.enabled, v => { s.autoHide.enabled = v; }, refreshContextMeterUi);
@@ -1943,31 +1966,18 @@ function bindControls() {
     document.getElementById('sm_open_studio_btn')?.addEventListener('click', () => openMemoryStudioModal());
 
     // Decision slot
-    bindCheck('sm_dec_enabled', () => s.decisionSlot.enabled, v => { s.decisionSlot.enabled = v; });
-    bindCheck('sm_dec_fallback', () => s.decisionSlot.autoFallbackProtocol !== false, v => { s.decisionSlot.autoFallbackProtocol = v; });
-    bindVal('sm_dec_protocol', () => s.decisionSlot.protocol, v => { s.decisionSlot.protocol = v; });
-    bindVal('sm_dec_model', () => s.decisionSlot.model, v => { s.decisionSlot.model = v.trim(); });
-    bindVal('sm_dec_url', () => s.decisionSlot.baseUrl, v => { s.decisionSlot.baseUrl = v.trim(); });
-    bindVal('sm_dec_key', () => s.decisionSlot.apiKey, v => { s.decisionSlot.apiKey = v.trim(); });
-    bindSlotConnectionPickers('sm_dec', s.decisionSlot, s, { autoFillModelFromProfile: true });
+    bindCheck('sm_dec_enabled', () => getSettings().decisionSlot.enabled, v => { getSettings().decisionSlot.enabled = v; });
+    bindCheck('sm_dec_fallback', () => getSettings().decisionSlot.autoFallbackProtocol !== false, v => { getSettings().decisionSlot.autoFallbackProtocol = v; });
+    bindSlotConnectionPickers('sm_dec', 'decisionSlot');
 
     // Embedding slot
-    bindCheck('sm_emb_enabled', () => s.embeddingSlot.enabled, v => { s.embeddingSlot.enabled = v; });
-    bindVal('sm_emb_protocol', () => s.embeddingSlot.protocol, v => { s.embeddingSlot.protocol = v; });
-    bindVal('sm_emb_model', () => s.embeddingSlot.model, v => { s.embeddingSlot.model = v.trim(); });
-    bindVal('sm_emb_url', () => s.embeddingSlot.baseUrl, v => { s.embeddingSlot.baseUrl = v.trim(); });
-    bindVal('sm_emb_key', () => s.embeddingSlot.apiKey, v => { s.embeddingSlot.apiKey = v.trim(); });
-    bindVal('sm_emb_dim', () => s.embeddingSlot.dimensions, v => { s.embeddingSlot.dimensions = v; }, Number);
-    // Note: Connection profiles usually point to a chat LLM, so don't overwrite the embedding model ID unless empty
-    bindSlotConnectionPickers('sm_emb', s.embeddingSlot, s, { autoFillModelFromProfile: !s.embeddingSlot.model });
+    bindCheck('sm_emb_enabled', () => getSettings().embeddingSlot.enabled, v => { getSettings().embeddingSlot.enabled = v; });
+    bindVal('sm_emb_dim', () => getSettings().embeddingSlot.dimensions, v => { getSettings().embeddingSlot.dimensions = v; }, Number);
+    bindSlotConnectionPickers('sm_emb', 'embeddingSlot');
 
     // Archivist slot
-    bindCheck('sm_auto_curate', () => s.autoCurate, v => { s.autoCurate = v; });
-    bindVal('sm_arc_protocol', () => s.archivistSlot.protocol, v => { s.archivistSlot.protocol = v; });
-    bindVal('sm_arc_model', () => s.archivistSlot.model, v => { s.archivistSlot.model = v.trim(); });
-    bindVal('sm_arc_url', () => s.archivistSlot.baseUrl, v => { s.archivistSlot.baseUrl = v.trim(); });
-    bindVal('sm_arc_key', () => s.archivistSlot.apiKey, v => { s.archivistSlot.apiKey = v.trim(); });
-    bindSlotConnectionPickers('sm_arc', s.archivistSlot, s, { autoFillModelFromProfile: true });
+    bindCheck('sm_auto_curate', () => getSettings().autoCurate, v => { getSettings().autoCurate = v; });
+    bindSlotConnectionPickers('sm_arc', 'archivistSlot');
 
     refreshAllSlotPickers({ forceSecrets: false });
 
@@ -2200,25 +2210,50 @@ function openSettingsDrawerInTavern() {
 
 function clampFabCoords(left, top, elWidth = 148, elHeight = 44) {
     if (typeof window === 'undefined') return { left, top };
-    const vw = window.visualViewport?.width || window.innerWidth;
-    const vh = window.visualViewport?.height || window.innerHeight;
-    const maxL = Math.max(8, vw - elWidth - 8);
-    const maxT = Math.max(8, vh - elHeight - 8);
+    const viewport = window.visualViewport;
+    const minL = (viewport?.offsetLeft || 0) + 12;
+    const minT = (viewport?.offsetTop || 0) + 12;
+    const maxL = Math.max(minL, minL + (viewport?.width || window.innerWidth) - elWidth - 24);
+    const maxT = Math.max(minT, minT + (viewport?.height || window.innerHeight) - elHeight - 24);
     return {
-        left: Math.min(maxL, Math.max(8, Math.round(left))),
-        top: Math.min(maxT, Math.max(8, Math.round(top))),
+        left: Math.min(maxL, Math.max(minL, Math.round(left))),
+        top: Math.min(maxT, Math.max(minT, Math.round(top))),
     };
 }
 
 let fabViewportBound = false;
+let fabSyncFrame = 0;
+
+function scheduleFabSync() {
+    if (fabSyncFrame) return;
+    fabSyncFrame = requestAnimationFrame(() => {
+        fabSyncFrame = 0;
+        syncFloatingLauncherUi();
+    });
+}
+
+function setFabPosition(fab, left, top) {
+    for (const [property, value] of Object.entries({ right: 'auto', bottom: 'auto', left: `${left}px`, top: `${top}px` })) {
+        fab.style.setProperty(property, value, 'important');
+    }
+}
 
 function syncFloatingLauncherUi(precomputedMetrics = null) {
-    if (typeof document === 'undefined') return;
+    if (typeof document === 'undefined' || !document.body) return;
+    if (!fabViewportBound) {
+        fabViewportBound = true;
+        for (const event of ['resize', 'pageshow', 'focusin', 'focusout', 'load']) window.addEventListener(event, scheduleFabSync);
+        window.visualViewport?.addEventListener('resize', scheduleFabSync);
+        window.visualViewport?.addEventListener('scroll', scheduleFabSync);
+        new MutationObserver(() => {
+            if (!document.getElementById('sm_floating_launcher') && getSettings().floatingButton?.enabled !== false) scheduleFabSync();
+        }).observe(document.body, { childList: true });
+        const composer = document.getElementById('send_form');
+        if (composer && typeof ResizeObserver !== 'undefined') new ResizeObserver(scheduleFabSync).observe(composer);
+    }
     const settings = getSettings();
-    const shouldShow = settings.floatingButton?.enabled !== false;
     let fab = document.getElementById('sm_floating_launcher');
-
-    if (!shouldShow) {
+    if (settings.floatingButton?.enabled === false) {
         fab?.remove();
         return;
     }
@@ -2231,9 +2266,10 @@ function syncFloatingLauncherUi(precomputedMetrics = null) {
         fab.id = 'sm_floating_launcher';
         fab.type = 'button';
         fab.className = 'sm-fab';
-        fab.title = 'Клик/Тап: Студия памяти · Правый клик / Долгий тап: Настройки · Перетащи в любое место';
+        fab.title = 'Тап: Студия памяти · Долгий тап / Правый клик: Настройки · Можно перетаскивать';
+        fab.setAttribute('aria-label', 'Sillymory: открыть или закрыть Студию памяти');
         fab.innerHTML = `
-            <span class="sm-fab-orb"><i class="fa-solid fa-brain"></i></span>
+            <span class="sm-fab-orb" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5c-3-5-7-2-7 1-4 0-4 6-2 7-2 4 1 7 4 6 1 4 5 3 5 0V5Zm0 0c3-5 7-2 7 1 4 0 4 6 2 7 2 4-1 7-4 6-1 4-5 3-5 0M5 6c0 2 1 3 3 3m11-3c0 2-1 3-3 3M7 19v-4m10 4v-4"/></svg></span>
             <span id="sm_fab_pct_mini" class="sm-fab-mini-pct">0%</span>
             <span class="sm-fab-meta">
                 <span class="sm-fab-title">Sillymory</span>
@@ -2293,10 +2329,7 @@ function syncFloatingLauncherUi(precomputedMetrics = null) {
             moved = true;
             fab.classList.add('is-dragging');
             const clamped = clampFabCoords(origLeft + dx, origTop + dy, fab.offsetWidth, fab.offsetHeight);
-            fab.style.right = 'auto';
-            fab.style.bottom = 'auto';
-            fab.style.left = `${clamped.left}px`;
-            fab.style.top = `${clamped.top}px`;
+            setFabPosition(fab, clamped.left, clamped.top);
         });
 
         const finishDrag = ev => {
@@ -2334,51 +2367,50 @@ function syncFloatingLauncherUi(precomputedMetrics = null) {
             openSettingsDrawerInTavern();
         });
 
-        const reclampOnViewport = () => {
-            const cur = document.getElementById('sm_floating_launcher');
-            if (!cur) return;
-            // Keep the launcher visible; it is docked above ST's composer and must remain the escape hatch.
-            cur.classList.remove('is-kbd-hidden');
-            const s = getSettings();
-            if (Number.isFinite(s.floatingButton?.left) && Number.isFinite(s.floatingButton?.top)) {
-                const clamped = clampFabCoords(s.floatingButton.left, s.floatingButton.top, cur.offsetWidth, cur.offsetHeight);
-                cur.style.left = `${clamped.left}px`;
-                cur.style.top = `${clamped.top}px`;
-            } else {
-                cur.style.left = '';
-                cur.style.top = '';
-                cur.style.right = '';
-                cur.style.bottom = '';
-            }
-        };
-        if (!fabViewportBound) {
-            fabViewportBound = true;
-            window.addEventListener('resize', reclampOnViewport);
-            window.addEventListener('pageshow', reclampOnViewport);
-            window.addEventListener('focusin', reclampOnViewport);
-            window.addEventListener('focusout', reclampOnViewport);
-            window.visualViewport?.addEventListener('resize', reclampOnViewport);
-            window.visualViewport?.addEventListener('scroll', reclampOnViewport);
+    }
+
+    const phoneFab = window.matchMedia?.('(max-width: 768px), (pointer: coarse) and (max-width: 1100px)')?.matches;
+    // Inline geometry survives missing/stale extension CSS and theme-wide button rules.
+    const width = phoneFab ? 56 : 154;
+    const height = phoneFab ? 56 : 48;
+    const styles = {
+        position: 'fixed', 'z-index': '2147483000', display: 'inline-flex', visibility: 'visible', opacity: '1',
+        'pointer-events': 'auto', margin: '0', transform: 'none', 'box-sizing': 'border-box',
+        width: `${width}px`, height: `${height}px`, 'min-width': '0', 'min-height': '0', 'max-width': 'none', 'max-height': 'none',
+        padding: phoneFab ? '4px' : '6px 10px', gap: phoneFab ? '2px' : '8px', 'flex-direction': phoneFab ? 'column' : 'row',
+        'border-radius': '999px', 'align-items': 'center', 'justify-content': 'center', 'touch-action': 'none',
+        color: 'var(--SmartThemeBodyColor, #f1f3fa)', background: 'radial-gradient(circle at 20% 20%, #514080, #12141f)',
+        border: '1px solid #8b6cff', 'box-shadow': '0 8px 24px #0008',
+    };
+    for (const [property, value] of Object.entries(styles)) fab.style.setProperty(property, value, 'important');
+    const meta = fab.querySelector('.sm-fab-meta');
+    meta.style.setProperty('display', phoneFab ? 'none' : 'flex', 'important');
+    meta.style.flexDirection = 'column';
+    meta.style.fontSize = '12px';
+    const mini = fab.querySelector('.sm-fab-mini-pct');
+    mini.style.setProperty('display', phoneFab ? 'block' : 'none', 'important');
+    mini.style.fontSize = '10px';
+    mini.style.lineHeight = '1';
+
+    // A manual popover escapes transformed/clipped theme containers; older browsers use fixed positioning.
+    if (typeof fab.showPopover === 'function') {
+        fab.setAttribute('popover', 'manual');
+        if (!fab.matches(':popover-open')) {
+            try { fab.showPopover(); } catch { /* Fixed-position fallback. */ }
         }
-        requestAnimationFrame(reclampOnViewport);
     }
-
-    // Apply saved or default position
-    const savedL = settings.floatingButton?.left;
-    const savedT = settings.floatingButton?.top;
-    if (Number.isFinite(savedL) && Number.isFinite(savedT)) {
-        const clamped = clampFabCoords(savedL, savedT, fab.offsetWidth || 148, fab.offsetHeight || 44);
-        fab.style.right = 'auto';
-        fab.style.bottom = 'auto';
-        fab.style.left = `${clamped.left}px`;
-        fab.style.top = `${clamped.top}px`;
-    } else {
-        fab.style.left = '';
-        fab.style.top = '';
-        fab.style.right = '';
-        fab.style.bottom = '';
+    if (!fab.classList.contains('is-dragging')) {
+        const viewport = window.visualViewport;
+        const right = (viewport?.offsetLeft || 0) + (viewport?.width || window.innerWidth);
+        const bottom = (viewport?.offsetTop || 0) + (viewport?.height || window.innerHeight);
+        const composer = document.getElementById('send_form')?.getBoundingClientRect();
+        const dockBottom = composer?.height && composer.top > (viewport?.offsetTop || 0) && composer.top < bottom
+            ? composer.top - 12 : bottom - 80;
+        const saved = Number.isFinite(settings.floatingButton.left) && Number.isFinite(settings.floatingButton.top);
+        const position = clampFabCoords(saved ? settings.floatingButton.left : right - width - 12,
+            saved ? settings.floatingButton.top : dockBottom - height, width, height);
+        setFabPosition(fab, position.left, position.top);
     }
-
     fab.classList.toggle('is-disabled', !settings.enabled);
     const metrics = precomputedMetrics || measureChatContext(getSTContext()?.chat || [], {
         maxContextTokens: getActiveMaxContextTokens(settings),
@@ -2449,8 +2481,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             bindControls();
             attachWandMenuButtons();
             syncFloatingLauncherUi();
-            await refreshVaultUi();
-
             if (ctx?.eventSource && ctx?.event_types) {
                 ctx.eventSource.on(ctx.event_types.CHAT_CHANGED, () => {
                     setPromptInjection('', getSettings());
@@ -2483,6 +2513,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                     });
                 }
             }
+            // A vault/network error must not prevent settings and launcher event subscriptions.
+            refreshVaultUi().catch(err => console.warn('[Sillymory] Vault UI unavailable:', err));
             console.log(`[Sillymory] Loaded (${EXTENSION_FOLDER})`);
         })().catch(err => {
             bootPromise = null;
