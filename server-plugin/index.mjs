@@ -324,6 +324,80 @@ export async function init(router, options = {}) {
         }
     });
 
+    /**
+     * Fetch model list from an OpenAI-compatible (`/models`) or Google Native (`/v1beta/models`) endpoint,
+     * automatically injecting `apiKey` or SillyTavern's `secrets.json` (`secretId` / `secretKeyId`).
+     */
+    router.post('/models', async (req, res) => {
+        try {
+            const baseUrl = String(req.body?.baseUrl ?? '').trim().replace(/\/+$/, '');
+            if (!/^https?:\/\//i.test(baseUrl)) {
+                return bad(res, 'baseUrl must start with http:// or https://');
+            }
+            const protocol = String(req.body?.protocol ?? '');
+            const isGoogleNative = protocol.startsWith('google_')
+                || (/generativelanguage\.googleapis\.com/i.test(baseUrl) && !/\/openai$/i.test(baseUrl));
+
+            let apiKey = String(req.body?.apiKey ?? '').trim();
+            const secretId = String(req.body?.secretId ?? '').trim();
+            const secretKeyId = String(req.body?.secretKeyId ?? '').trim();
+            if (!apiKey && (secretId || secretKeyId)) {
+                apiKey = findSecretFromTavern({ secretId, secretKeyId });
+            }
+
+            const headers = { Accept: 'application/json' };
+            if (apiKey) {
+                if (isGoogleNative) headers['x-goog-api-key'] = apiKey;
+                else headers['Authorization'] = `Bearer ${apiKey}`;
+            }
+
+            let targetUrl = `${baseUrl}/models`;
+            if (isGoogleNative) {
+                const prefix = /\/v1(?:beta|alpha)?$/i.test(baseUrl) ? baseUrl : `${baseUrl}/v1beta`;
+                targetUrl = `${prefix}/models?pageSize=200`;
+            }
+
+            const fetchFn = options.fetchImpl || globalThis.fetch;
+            const upstream = await fetchFn(targetUrl, {
+                method: 'GET',
+                headers,
+                signal: AbortSignal.timeout(20000),
+            });
+
+            const rawText = await upstream.text();
+            let payload = null;
+            try { payload = rawText ? JSON.parse(rawText) : null; } catch { payload = null; }
+
+            if (!upstream.ok) {
+                const errMsg = payload?.error?.message || payload?.error || rawText.slice(0, 280) || upstream.statusText;
+                return res.status(502).json({
+                    ok: false,
+                    error: `Upstream ${upstream.status}: ${errMsg}`,
+                });
+            }
+
+            const rawList = Array.isArray(payload?.data)
+                ? payload.data
+                : (Array.isArray(payload?.models) ? payload.models : (Array.isArray(payload) ? payload : []));
+            const models = [...new Set(
+                rawList
+                    .map(item => {
+                        if (typeof item === 'string') return item.trim();
+                        const rawId = String(item?.id || item?.name || '').trim();
+                        return isGoogleNative ? rawId.replace(/^models\//i, '') : rawId;
+                    })
+                    .filter(Boolean),
+            )].sort((a, b) => a.localeCompare(b));
+
+            return res.json({ ok: true, models });
+        } catch (err) {
+            return res.status(502).json({
+                ok: false,
+                error: String(err?.message || err),
+            });
+        }
+    });
+
     console.log('[sillymory] Server plugin ready. Vault root:', rootDir);
 }
 

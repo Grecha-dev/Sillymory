@@ -255,6 +255,18 @@
 
                     <div class="sm-field-stack">
                         <div class="sm-field">
+                            <label for="sm_dec_profile">Профиль подключения SillyTavern (подставит URL, ключ и модель)</label>
+                            <div class="sm-combo-row">
+                                <select id="sm_dec_profile" class="text_pole">
+                                    <option value="">— Вручную / выбрать профиль из ST —</option>
+                                </select>
+                                <button id="sm_dec_profile_sync" class="menu_button sm-btn-icon" type="button" title="Обновить список профилей и ключей из SillyTavern">
+                                    <i class="fa-solid fa-arrows-rotate"></i>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="sm-field">
                             <label for="sm_dec_protocol">Протокол подключения</label>
                             <select id="sm_dec_protocol" class="text_pole">
                                 <option value="openai_decisions">OpenAI Decisions (/v1/decisions)</option>
@@ -262,17 +274,34 @@
                                 <option value="openai_chat">Фолбэк: Chat Completions JSON</option>
                             </select>
                         </div>
+
                         <div class="sm-field">
-                            <label for="sm_dec_model">Имя модели</label>
-                            <input id="sm_dec_model" type="text" class="text_pole" placeholder="gemini-decision-2" />
-                        </div>
-                        <div class="sm-field">
-                            <label for="sm_dec_url">Base URL</label>
+                            <label for="sm_dec_url">Base URL (можно выбрать из сохранённых или вписать)</label>
+                            <select id="sm_dec_url_pick" class="text_pole sm-sub-pick" title="Быстрый выбор URL из профилей и подключений ST">
+                                <option value="">▾ Выбрать сохранённый URL из Таверны…</option>
+                            </select>
                             <input id="sm_dec_url" type="text" class="text_pole" placeholder="http://127.0.0.1:8000/v1" />
                         </div>
+
                         <div class="sm-field">
-                            <label for="sm_dec_key">API Key (опционально)</label>
-                            <input id="sm_dec_key" type="password" class="text_pole" placeholder="sk-..." />
+                            <label for="sm_dec_model_pick">Модель (выбери из списка сервера или впиши свою)</label>
+                            <div class="sm-combo-row">
+                                <select id="sm_dec_model_pick" class="text_pole" title="Список моделей с выбранного Base URL">
+                                    <option value="">▾ Нажми ↻ чтобы загрузить модели с URL…</option>
+                                </select>
+                                <button id="sm_dec_model_refresh" class="menu_button sm-btn-icon" type="button" title="Загрузить список доступных моделей с Base URL">
+                                    <i class="fa-solid fa-rotate"></i>
+                                </button>
+                            </div>
+                            <input id="sm_dec_model" type="text" class="text_pole" placeholder="gemini-decision-2" />
+                        </div>
+
+                        <div class="sm-field">
+                            <label for="sm_dec_secret">Ключ из Secrets Таверны (или свой API Key ниже)</label>
+                            <select id="sm_dec_secret" class="text_pole" title="Сохранённый ключ из SillyTavern Secrets (используется через серверный плагин без свечения ключа)">
+                                <option value="">— Без ключа Secrets (использовать поле ниже или прокси без ключа) —</option>
+                            </select>
+                            <input id="sm_dec_key" type="password" class="text_pole" placeholder="Свой API Key (опционально, перекрывает Secrets): sk-..." />
                         </div>
                     </div>
 
@@ -301,29 +330,59 @@
 
                     <div class="sm-field-stack">
                         <div class="sm-field">
+                            <label for="sm_emb_profile">Профиль подключения SillyTavern (подставит URL и ключ)</label>
+                            <div class="sm-combo-row">
+                                <select id="sm_emb_profile" class="text_pole">
+                                    <option value="">— Вручную / выбрать профиль из ST —</option>
+                                </select>
+                                <button id="sm_emb_profile_sync" class="menu_button sm-btn-icon" type="button" title="Обновить список профилей и ключей из SillyTavern">
+                                    <i class="fa-solid fa-arrows-rotate"></i>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="sm-field">
                             <label for="sm_emb_protocol">Протокол подключения</label>
                             <select id="sm_emb_protocol" class="text_pole">
                                 <option value="openai_embeddings">OpenAI-совместимый (/v1/embeddings)</option>
                                 <option value="google_embeddings">Google Native (:embedContent)</option>
                             </select>
                         </div>
-                        <div class="sm-pair-grid">
-                            <div class="sm-field">
-                                <label for="sm_emb_model">Модель</label>
-                                <input id="sm_emb_model" type="text" class="text_pole" placeholder="gemini-embedding-2" />
-                            </div>
-                            <div class="sm-field">
-                                <label for="sm_emb_dim">Размерность (0=авто)</label>
-                                <input id="sm_emb_dim" type="number" min="0" max="4096" step="64" class="text_pole" />
-                            </div>
-                        </div>
+
                         <div class="sm-field">
-                            <label for="sm_emb_url">Base URL</label>
+                            <label for="sm_emb_url">Base URL (можно выбрать из сохранённых или вписать)</label>
+                            <select id="sm_emb_url_pick" class="text_pole sm-sub-pick" title="Быстрый выбор URL из профилей и подключений ST">
+                                <option value="">▾ Выбрать сохранённый URL из Таверны…</option>
+                            </select>
                             <input id="sm_emb_url" type="text" class="text_pole" placeholder="http://127.0.0.1:8000/v1" />
                         </div>
+
                         <div class="sm-field">
-                            <label for="sm_emb_key">API Key (опционально)</label>
-                            <input id="sm_emb_key" type="password" class="text_pole" placeholder="sk-..." />
+                            <label for="sm_emb_model_pick">Модель эмбеддингов (выбери из списка или впиши)</label>
+                            <div class="sm-combo-row">
+                                <select id="sm_emb_model_pick" class="text_pole" title="Список моделей с выбранного Base URL">
+                                    <option value="">▾ Нажми ↻ чтобы загрузить модели с URL…</option>
+                                </select>
+                                <button id="sm_emb_model_refresh" class="menu_button sm-btn-icon" type="button" title="Загрузить список доступных моделей с Base URL">
+                                    <i class="fa-solid fa-rotate"></i>
+                                </button>
+                            </div>
+                            <div class="sm-pair-grid">
+                                <div class="sm-field">
+                                    <input id="sm_emb_model" type="text" class="text_pole" placeholder="gemini-embedding-2" />
+                                </div>
+                                <div class="sm-field" title="Размерность вектора (0 = авто по умолчанию модели)">
+                                    <input id="sm_emb_dim" type="number" min="0" max="4096" step="64" class="text_pole" placeholder="Размерность (768)" />
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="sm-field">
+                            <label for="sm_emb_secret">Ключ из Secrets Таверны (или свой API Key ниже)</label>
+                            <select id="sm_emb_secret" class="text_pole" title="Сохранённый ключ из SillyTavern Secrets">
+                                <option value="">— Без ключа Secrets (использовать поле ниже или прокси без ключа) —</option>
+                            </select>
+                            <input id="sm_emb_key" type="password" class="text_pole" placeholder="Свой API Key (опционально): sk-..." />
                         </div>
                     </div>
 
@@ -345,24 +404,53 @@
 
                     <div class="sm-field-stack">
                         <div class="sm-field">
+                            <label for="sm_arc_profile">Профиль подключения SillyTavern (подставит URL, ключ и модель)</label>
+                            <div class="sm-combo-row">
+                                <select id="sm_arc_profile" class="text_pole">
+                                    <option value="">— Вручную / выбрать профиль из ST —</option>
+                                </select>
+                                <button id="sm_arc_profile_sync" class="menu_button sm-btn-icon" type="button" title="Обновить список профилей и ключей из SillyTavern">
+                                    <i class="fa-solid fa-arrows-rotate"></i>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="sm-field">
                             <label for="sm_arc_protocol">Протокол подключения</label>
                             <select id="sm_arc_protocol" class="text_pole">
                                 <option value="openai_chat">OpenAI-совместимый (/v1/chat/completions)</option>
                                 <option value="google_generate">Google Native (:generateContent)</option>
-                                <option value="st_quiet">Текущее подключение SillyTavern</option>
+                                <option value="st_quiet">Текущее активное подключение SillyTavern</option>
                             </select>
                         </div>
+
                         <div class="sm-field">
-                            <label for="sm_arc_model">Модель архивариуса</label>
-                            <input id="sm_arc_model" type="text" class="text_pole" placeholder="gemini-helium / gemini-3.5-flash-lite" />
-                        </div>
-                        <div class="sm-field">
-                            <label for="sm_arc_url">Base URL</label>
+                            <label for="sm_arc_url">Base URL (можно выбрать из сохранённых или вписать)</label>
+                            <select id="sm_arc_url_pick" class="text_pole sm-sub-pick" title="Быстрый выбор URL из профилей и подключений ST">
+                                <option value="">▾ Выбрать сохранённый URL из Таверны…</option>
+                            </select>
                             <input id="sm_arc_url" type="text" class="text_pole" placeholder="http://127.0.0.1:8000/v1" />
                         </div>
+
                         <div class="sm-field">
-                            <label for="sm_arc_key">API Key (опционально)</label>
-                            <input id="sm_arc_key" type="password" class="text_pole" placeholder="sk-..." />
+                            <label for="sm_arc_model_pick">Модель архивариуса (выбери из списка или впиши)</label>
+                            <div class="sm-combo-row">
+                                <select id="sm_arc_model_pick" class="text_pole" title="Список моделей с выбранного Base URL">
+                                    <option value="">▾ Нажми ↻ чтобы загрузить модели с URL…</option>
+                                </select>
+                                <button id="sm_arc_model_refresh" class="menu_button sm-btn-icon" type="button" title="Загрузить список доступных моделей с Base URL">
+                                    <i class="fa-solid fa-rotate"></i>
+                                </button>
+                            </div>
+                            <input id="sm_arc_model" type="text" class="text_pole" placeholder="gemini-helium / gemini-3.5-flash-lite" />
+                        </div>
+
+                        <div class="sm-field">
+                            <label for="sm_arc_secret">Ключ из Secrets Таверны (или свой API Key ниже)</label>
+                            <select id="sm_arc_secret" class="text_pole" title="Сохранённый ключ из SillyTavern Secrets">
+                                <option value="">— Без ключа Secrets (использовать поле ниже или прокси без ключа) —</option>
+                            </select>
+                            <input id="sm_arc_key" type="password" class="text_pole" placeholder="Свой API Key (опционально): sk-..." />
                         </div>
                     </div>
 

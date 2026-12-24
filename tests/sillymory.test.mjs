@@ -15,6 +15,7 @@ import {
     cosineSimilarity,
     embedTexts,
     evaluateDecisions,
+    fetchAvailableModels,
     generateArchivistText,
 } from '../src/apiClients.js';
 import {
@@ -37,6 +38,7 @@ import {
 import { init as initServerPlugin } from '../server-plugin/index.mjs';
 import {
     getActiveMaxContextTokens,
+    resolveTavernProfileConnection,
     runPreGenerationRecall,
     triggerBackgroundCurator,
     handleUndoLastOperation,
@@ -898,5 +900,147 @@ test('10. SillyTavern Chat Completion maxContext bug regression: ignores hardcod
         assert.equal(getActiveMaxContextTokens({}), 32768);
     } finally {
         globalThis.SillyTavern = prevST;
+    }
+});
+
+test('11. Connection Manager profiles (legacy + ST v1.13 custom-connection) & /models dropdown discovery with secrets.json', async () => {
+    const mockCtx = {
+        mainApi: 'openai',
+        chatCompletionSettings: {
+            chat_completion_source: 'custom',
+            custom_url: 'http://127.0.0.1:9090/v1',
+            custom_model: 'gemini-3-flash',
+        },
+        extensionSettings: {
+            connectionManager: {
+                profiles: [
+                    {
+                        id: 'prof-legacy',
+                        name: 'Мой Прокси',
+                        api: 'custom',
+                        'api-url': 'https://my-proxy.example.com/v1',
+                        model: 'gemini-decision-2',
+                        'secret-id': 'sec-uuid-1',
+                    },
+                    {
+                        id: 'prof-v113',
+                        name: 'Новый Custom Snapshot',
+                        api: 'custom',
+                        'custom-connection': {
+                            version: 1,
+                            settings: {
+                                custom_url: 'https://v113-proxy.example.com/v1',
+                                custom_model: 'gemini-helium',
+                            },
+                            credential: {
+                                mode: 'reference',
+                                key: 'api_key_custom',
+                                id: 'sec-uuid-2',
+                            },
+                        },
+                    },
+                    {
+                        id: 'prof-google',
+                        name: 'Google AI Studio',
+                        api: 'makersuite',
+                        model: 'gemini-2.5-flash',
+                    },
+                ],
+            },
+        },
+    };
+
+    const leg = resolveTavernProfileConnection('prof-legacy', mockCtx);
+    assert.equal(leg.baseUrl, 'https://my-proxy.example.com/v1');
+    assert.equal(leg.model, 'gemini-decision-2');
+    assert.equal(leg.secretId, 'sec-uuid-1');
+
+    const snap = resolveTavernProfileConnection('prof-v113', mockCtx);
+    assert.equal(snap.baseUrl, 'https://v113-proxy.example.com/v1');
+    assert.equal(snap.model, 'gemini-helium');
+    assert.equal(snap.secretId, 'sec-uuid-2');
+    assert.equal(snap.secretKeyId, 'api_key_custom');
+
+    const goog = resolveTavernProfileConnection('prof-google', mockCtx);
+    assert.equal(goog.baseUrl, 'https://generativelanguage.googleapis.com/v1beta/openai');
+    assert.equal(goog.secretKeyId, 'api_key_makersuite');
+
+    const cur = resolveTavernProfileConnection('__current__', mockCtx);
+    assert.equal(cur.baseUrl, 'http://127.0.0.1:9090/v1');
+    assert.equal(cur.model, 'gemini-3-flash');
+
+    // Now test server plugin `/models` endpoint with real `secrets.json` key injection for both OpenAI & Google Native!
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sillymory-models-'));
+    const prevDataRoot = globalThis.DATA_ROOT;
+    try {
+        globalThis.DATA_ROOT = tmpRoot;
+        const userDir = path.join(tmpRoot, 'default-user');
+        fs.mkdirSync(userDir, { recursive: true });
+        fs.writeFileSync(path.join(userDir, 'secrets.json'), JSON.stringify({
+            api_key_custom: [{ id: 'sec-uuid-1', label: 'Proxy Key', value: 'sk-from-st-secrets', active: true }],
+            api_key_makersuite: [{ id: 'sec-goog-1', label: 'Gemini Key', value: 'AIza-from-st-secrets', active: true }],
+        }), 'utf8');
+
+        const seenCalls = [];
+        const upstreamFetch = async (url, init) => {
+            seenCalls.push({ url, headers: init?.headers || {} });
+            if (url === 'https://my-proxy.example.com/v1/models') {
+                assert.equal(init.headers['Authorization'], 'Bearer sk-from-st-secrets');
+                return new Response(JSON.stringify({
+                    data: [
+                        { id: 'gemini-helium' },
+                        { id: 'gemini-decision-2' },
+                        { id: 'gemini-embedding-2' },
+                    ],
+                }), { status: 200 });
+            }
+            if (url.startsWith('https://generativelanguage.googleapis.com/v1beta/models')) {
+                assert.equal(init.headers['x-goog-api-key'], 'AIza-from-st-secrets');
+                return new Response(JSON.stringify({
+                    models: [
+                        { name: 'models/gemini-2.5-flash' },
+                        { name: 'models/gemini-embedding-001' },
+                    ],
+                }), { status: 200 });
+            }
+            throw new Error(`Unexpected models URL: ${url}`);
+        };
+
+        const { router, dispatch } = createMockExpressRouter();
+        await initServerPlugin(router, { storageRoot: path.join(userDir, 'sillymory'), fetchImpl: upstreamFetch });
+
+        const store = new HybridMemoryStore({
+            fetchImpl: (url, init) => dispatch(url, init),
+        });
+
+        const transport = {
+            useServerProxy: true,
+            serverProxy: p => store.proxyExternalRequest(p),
+            fetchModels: p => store.fetchExternalModels(p),
+        };
+
+        const oaiModels = await fetchAvailableModels({
+            slotConfig: {
+                protocol: 'openai_decisions',
+                baseUrl: 'https://my-proxy.example.com/v1',
+                secretId: 'sec-uuid-1',
+            },
+            transport,
+        });
+        assert.deepEqual(oaiModels, ['gemini-decision-2', 'gemini-embedding-2', 'gemini-helium']);
+
+        const googleModels = await fetchAvailableModels({
+            slotConfig: {
+                protocol: 'google_generate',
+                baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+                secretKeyId: 'api_key_makersuite',
+            },
+            transport,
+        });
+        assert.deepEqual(googleModels, ['gemini-2.5-flash', 'gemini-embedding-001']);
+        assert.equal(seenCalls.length, 2);
+    } finally {
+        globalThis.DATA_ROOT = prevDataRoot;
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
 });

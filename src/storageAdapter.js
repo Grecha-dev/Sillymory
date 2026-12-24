@@ -270,6 +270,23 @@ export class HybridMemoryStore {
         return data.payload;
     }
 
+    /** Fetch model list from an endpoint via the server plugin (injects ST `secrets.json` if needed). */
+    async fetchExternalModels(reqPayload) {
+        const res = await this.fetchImpl(`${PLUGIN_BASE}/models`, {
+            method: 'POST',
+            headers: {
+                ...this.getRequestHeaders(),
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(reqPayload),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.ok) {
+            throw new Error(data?.error || `Models HTTP ${res.status}`);
+        }
+        return Array.isArray(data.models) ? data.models : [];
+    }
+
     _ensureBag(scope, scopeId) {
         const bag = this.getBrowserBag(scope, scopeId);
         if (!bag.files || typeof bag.files !== 'object') bag.files = {};

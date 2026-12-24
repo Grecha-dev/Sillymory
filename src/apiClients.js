@@ -47,6 +47,10 @@ export async function executeHttpJson({
 }) {
     const fetchImpl = transport.fetchImpl || globalThis.fetch;
     if (transport.useServerProxy && typeof transport.serverProxy === 'function') {
+        const isGoogleProto = Boolean(
+            headers['x-goog-api-key']
+            || (String(slotConfig?.protocol || '').startsWith('google_') && !slotConfig?.useBearerForGoogle),
+        );
         return transport.serverProxy({
             url,
             method,
@@ -54,7 +58,7 @@ export async function executeHttpJson({
             body,
             secretId: slotConfig?.secretId || '',
             secretKeyId: slotConfig?.secretKeyId || '',
-            authMode: headers['x-goog-api-key'] ? 'google' : 'bearer',
+            authMode: isGoogleProto ? 'google' : 'bearer',
             timeoutMs,
         });
     }
@@ -541,4 +545,61 @@ export function extractJsonObject(text) {
         }
         return null;
     }
+}
+
+/**
+ * Fetch available model IDs for a given slot (`openai_*` -> `/models`, `google_*` -> `/v1beta/models`),
+ * preferring the server plugin's `/models` endpoint (supports `secrets.json` & bypasses CORS) with
+ * graceful direct-fetch fallback.
+ */
+export async function fetchAvailableModels({ slotConfig = {}, transport = {} } = {}) {
+    const baseUrl = trimSlash(slotConfig?.baseUrl);
+    if (!baseUrl) {
+        throw new Error('Сначала укажите Base URL или выберите профиль подключения');
+    }
+
+    if (transport.useServerProxy && typeof transport.fetchModels === 'function') {
+        const models = await transport.fetchModels({
+            baseUrl,
+            protocol: slotConfig?.protocol || '',
+            apiKey: slotConfig?.apiKey || '',
+            secretId: slotConfig?.secretId || '',
+            secretKeyId: slotConfig?.secretKeyId || '',
+        });
+        if (Array.isArray(models)) return models;
+    }
+
+    const protocol = String(slotConfig?.protocol || '');
+    const isGoogleNative = protocol.startsWith('google_')
+        || (/generativelanguage\.googleapis\.com/i.test(baseUrl) && !/\/openai$/i.test(baseUrl));
+    const headers = buildAuthHeaders(slotConfig, isGoogleNative ? 'google' : 'bearer');
+    delete headers['Content-Type'];
+
+    let url = `${baseUrl}/models`;
+    if (isGoogleNative) {
+        const prefix = /\/v1(?:beta|alpha)?$/i.test(baseUrl) ? baseUrl : `${baseUrl}/v1beta`;
+        url = `${prefix}/models?pageSize=200`;
+    }
+
+    const payload = await executeHttpJson({
+        url,
+        method: 'GET',
+        headers,
+        slotConfig,
+        transport,
+        timeoutMs: 20000,
+    });
+
+    const rawList = Array.isArray(payload?.data)
+        ? payload.data
+        : (Array.isArray(payload?.models) ? payload.models : (Array.isArray(payload) ? payload : []));
+    return [...new Set(
+        rawList
+            .map(item => {
+                if (typeof item === 'string') return item.trim();
+                const rawId = String(item?.id || item?.name || '').trim();
+                return isGoogleNative ? rawId.replace(/^models\//i, '') : rawId;
+            })
+            .filter(Boolean),
+    )].sort((a, b) => a.localeCompare(b));
 }
